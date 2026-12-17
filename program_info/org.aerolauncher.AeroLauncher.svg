@@ -1,0 +1,116 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <!-- Outer glossy sky-to-aqua badge gradient -->
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#38C6FF"/>
+      <stop offset="48%" stop-color="#178EE8"/>
+      <stop offset="85%" stop-color="#1473C9"/>
+      <stop offset="100%" stop-color="#22B8CF"/>
+    </linearGradient>
+
+    <!-- Bottom aqua/emerald bounce glow -->
+    <radialGradient id="bottomGlow" cx="50%" cy="92%" r="58%">
+      <stop offset="0%" stop-color="#76FFE0" stop-opacity="0.72"/>
+      <stop offset="55%" stop-color="#38D8E8" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#38D8E8" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Classic Frutiger Aero curved top glass gloss -->
+    <linearGradient id="topGloss" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.78"/>
+      <stop offset="65%" stop-color="#FFFFFF" stop-opacity="0.26"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.06"/>
+    </linearGradient>
+
+    <!-- Inner glass rim stroke -->
+    <linearGradient id="innerRim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.92"/>
+      <stop offset="50%" stop-color="#B8F0FF" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#A8FFE8" stop-opacity="0.80"/>
+    </linearGradient>
+
+    <!-- Isometric crystal cube faces -->
+    <linearGradient id="cubeTop" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#DCFF9A"/>
+      <stop offset="45%" stop-color="#65E874"/>
+      <stop offset="100%" stop-color="#1EC268"/>
+    </linearGradient>
+
+    <linearGradient id="cubeLeft" x1="0" y1="0" x2="0.8" y2="1">
+      <stop offset="0%" stop-color="#4AC8FF"/>
+      <stop offset="55%" stop-color="#1678D8"/>
+      <stop offset="100%" stop-color="#0B4696"/>
+    </linearGradient>
+
+    <linearGradient id="cubeRight" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#86F7EE"/>
+      <stop offset="50%" stop-color="#22BFE0"/>
+      <stop offset="100%" stop-color="#0E82B5"/>
+    </linearGradient>
+
+    <!-- Subtle inner core prism reflection -->
+    <linearGradient id="cubeShine" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.65"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.0"/>
+    </linearGradient>
+
+    <!-- Bubble gradient -->
+    <radialGradient id="bubbleGrad" cx="32%" cy="28%" r="68%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.92"/>
+      <stop offset="45%" stop-color="#D6F8FF" stop-opacity="0.32"/>
+      <stop offset="85%" stop-color="#8AE8FF" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.68"/>
+    </radialGradient>
+
+    <!-- Clip for rounded badge -->
+    <clipPath id="badgeClip">
+      <rect x="20" y="20" width="472" height="472" rx="108" ry="108"/>
+    </clipPath>
+
+    <!-- Soft drop shadow behind cube -->
+    <filter id="cubeShadow" x="-15%" y="-15%" width="130%" height="135%">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#062B54" flood-opacity="0.42"/>
+    </filter>
+  </defs>
+
+  <!-- Main glossy squircle body -->
+  <g clip-path="url(#badgeClip)">
+    <rect x="20" y="20" width="472" height="472" rx="108" ry="108" fill="url(#bgGrad)"/>
+    <rect x="20" y="20" width="472" height="472" rx="108" ry="108" fill="url(#bottomGlow)"/>
+
+    <!-- Classic Aero curved glass reflection dome -->
+    <path d="M 16 16 L 496 16 L 496 226 Q 256 306 16 226 Z" fill="url(#topGloss)"/>
+
+    <!-- Clean geometric glass bubbles -->
+    <circle cx="112" cy="116" r="24" fill="url(#bubbleGrad)" stroke="#FFFFFF" stroke-opacity="0.65" stroke-width="2"/>
+    <circle cx="404" cy="128" r="16" fill="url(#bubbleGrad)" stroke="#FFFFFF" stroke-opacity="0.65" stroke-width="1.8"/>
+    <circle cx="384" cy="96" r="8" fill="#FFFFFF" fill-opacity="0.6"/>
+  </g>
+
+  <!-- Crisp inner glass rim & outer dark-ocean edge -->
+  <rect x="28" y="28" width="456" height="456" rx="100" ry="100" fill="none" stroke="url(#innerRim)" stroke-width="7"/>
+  <rect x="20" y="20" width="472" height="472" rx="108" ry="108" fill="none" stroke="#0C4A88" stroke-width="10"/>
+
+  <!-- Geometric Isometric Frutiger Aero Crystal Cube -->
+  <g filter="url(#cubeShadow)">
+    <!-- Top emerald face -->
+    <polygon points="256,104 388,180 256,256 124,180" fill="url(#cubeTop)"/>
+    <!-- Left sapphire face -->
+    <polygon points="124,180 256,256 256,408 124,332" fill="url(#cubeLeft)"/>
+    <!-- Right aqua face -->
+    <polygon points="388,180 388,332 256,408 256,256" fill="url(#cubeRight)"/>
+
+    <!-- Glossy diagonal highlight across top & upper faces -->
+    <polygon points="256,112 376,181 256,248 136,181" fill="url(#cubeShine)" opacity="0.55"/>
+
+    <!-- Subtle inner prism facet lines for crisp jewel depth -->
+    <polygon points="256,144 336,190 256,236 176,190" fill="#FFFFFF" fill-opacity="0.16"/>
+    <polygon points="154,224 234,270 234,364 154,318" fill="#FFFFFF" fill-opacity="0.10"/>
+    <polygon points="358,224 358,318 278,364 278,270" fill="#FFFFFF" fill-opacity="0.16"/>
+
+    <!-- Outer crisp crystal contour -->
+    <polygon points="256,104 388,180 388,332 256,408 124,332 124,180"
+             fill="none" stroke="#0A3F73" stroke-width="8" stroke-linejoin="round"/>
+  </g>
+</svg>

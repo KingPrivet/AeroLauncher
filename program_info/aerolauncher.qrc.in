@@ -1,0 +1,20 @@
+<!DOCTYPE RCC>
+<RCC version="1.0">
+    <qresource prefix="/">
+        <file>@Launcher_AppID@.svg</file>
+        <file>aero_icon_16.png</file>
+        <file>aero_icon_32.png</file>
+        <file>aero_icon_48.png</file>
+        <file>aero_icon_64.png</file>
+        <file>aero_icon_128.png</file>
+        <file>aero_icon_256.png</file>
+        <file>aero_icon_512.png</file>
+        <file>aero_logo_banner.png</file>
+        <file>aero_check.svg</file>
+        <file>aero_indeterminate.svg</file>
+        <file>aero_radio_dot.svg</file>
+        <file>aero_arrow_down.svg</file>
+        <file>aero_arrow_up.svg</file>
+        <file>aero_arrow_right.svg</file>
+    </qresource>
+</RCC>
