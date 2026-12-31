@@ -35,11 +35,7 @@ inline QString disabledPath(const QString& path)
 }
 inline QString packPathKey(const QString& path)
 {
-    auto key = QDir::cleanPath(QDir::fromNativeSeparators(path));
-#ifdef Q_OS_WIN
-    key = key.toCaseFolded();
-#endif
-    return key;
+    return QDir::cleanPath(QDir::fromNativeSeparators(path));
 }
 struct PackUpdatePlan {
     std::vector<PackFile> downloads;
@@ -51,10 +47,14 @@ inline PackUpdatePlan planUpdate(const QDir& gameDir, const std::vector<PackFile
 {
     PackUpdatePlan plan;
     QSet<QString> newPaths;
+    QHash<QString, QStringList> newAliases;
     QSet<QString> retained;
     QHash<QString, QStringList> retainedAliases;
-    for (const auto& file : newFiles)
-        newPaths.insert(packPathKey(enabledPath(file.path)));
+    for (const auto& file : newFiles) {
+        const auto key = packPathKey(enabledPath(file.path));
+        newPaths.insert(key);
+        newAliases[key.toCaseFolded()].append(key);
+    }
     const auto exists = [&gameDir](const QString& name) {
         const auto path = FS::getSafePathInRoot(gameDir.absolutePath(), name);
         return path && QFileInfo(*path).isFile();
@@ -66,14 +66,46 @@ inline PackUpdatePlan planUpdate(const QDir& gameDir, const std::vector<PackFile
             return true;
         if (keyA.toCaseFolded() != keyB.toCaseFolded())
             return false;
-        // Case-insensitive volumes are also possible on Unix. Check the
-        // actual files for aliases rather than folding unrelated paths.
+        // Case-sensitive directories are possible even on Windows, and
+        // case-insensitive volumes also exist on Unix. Check actual files.
         const auto pathA = FS::getSafePathInRoot(gameDir.absolutePath(), a);
         const auto pathB = FS::getSafePathInRoot(gameDir.absolutePath(), b);
         if (!pathA || !pathB)
             return false;
         std::error_code ec;
-        return std::filesystem::equivalent(StringUtils::toStdString(*pathA), StringUtils::toStdString(*pathB), ec) && !ec;
+        if (!std::filesystem::equivalent(StringUtils::toStdString(*pathA), StringUtils::toStdString(*pathB), ec) || ec)
+            return false;
+
+        // A case-sensitive directory may contain two differently named
+        // hardlinks to the same inode. They are distinct managed *paths*.
+        // Check the actual names of each differing directory entry rather
+        // than conflating them solely because equivalent() returned true.
+        const auto componentsA = keyA.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+        const auto componentsB = keyB.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+        if (componentsA.size() != componentsB.size())
+            return false;
+        QDir parent(gameDir);
+        for (qsizetype i = 0; i < componentsA.size(); ++i) {
+            const auto& componentA = componentsA.at(i);
+            const auto& componentB = componentsB.at(i);
+            if (componentA != componentB) {
+                const auto entries = parent.entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot, QDir::NoSort);
+                if (entries.contains(componentA, Qt::CaseSensitive) && entries.contains(componentB, Qt::CaseSensitive))
+                    return false;
+            }
+            if (i + 1 < componentsA.size() && !parent.cd(componentA))
+                return false;
+        }
+        return true;
+    };
+    const auto stillInNewManifest = [&](const QString& name) {
+        const auto key = packPathKey(enabledPath(name));
+        if (newPaths.contains(key))
+            return true;
+        const auto aliases = newAliases.value(key.toCaseFolded());
+        return std::ranges::any_of(aliases, [&](const auto& other) {
+            return samePath(key, other) || samePath(disabledPath(key), disabledPath(other));
+        });
     };
     const auto matches = [&gameDir](const PackFile& file, const QString& name) {
         const auto path = FS::getSafePathInRoot(gameDir.absolutePath(), name);
@@ -118,7 +150,7 @@ inline PackUpdatePlan planUpdate(const QDir& gameDir, const std::vector<PackFile
             const PackFile* renamed = nullptr;
             bool ambiguous = false;
             for (const auto& old : oldFiles) {
-                if (old.hashAlgorithm != file.hashAlgorithm || old.hash != file.hash || newPaths.contains(packPathKey(enabledPath(old.path))))
+                if (old.hashAlgorithm != file.hashAlgorithm || old.hash != file.hash || stillInNewManifest(old.path))
                     continue;
                 if (renamed) {
                     ambiguous = true;
@@ -143,6 +175,7 @@ inline PackUpdatePlan planUpdate(const QDir& gameDir, const std::vector<PackFile
         }
     }
     QSet<QString> scheduled;
+    QHash<QString, QStringList> scheduledAliases;
     for (const auto& old : oldFiles) {
         for (const auto& path : { enabledPath(old.path), disabledPath(old.path) }) {
             const auto key = packPathKey(path);
@@ -150,9 +183,13 @@ inline PackUpdatePlan planUpdate(const QDir& gameDir, const std::vector<PackFile
             // variant with different contents may belong to the user.
             const auto aliases = retainedAliases.value(key.toCaseFolded());
             const bool retainedOnDisk = retained.contains(key) || std::ranges::any_of(aliases, [&](const auto& alias) { return samePath(path, alias); });
-            if (!retainedOnDisk && !scheduled.contains(key) && matches(old, path)) {
+            const auto removalsWithSameCase = scheduledAliases.value(key.toCaseFolded());
+            const bool alreadyScheduled = scheduled.contains(key) ||
+                std::ranges::any_of(removalsWithSameCase, [&](const auto& alias) { return samePath(path, alias); });
+            if (!retainedOnDisk && !alreadyScheduled && matches(old, path)) {
                 plan.removals.append(path);
                 scheduled.insert(key);
+                scheduledAliases[key.toCaseFolded()].append(path);
             }
         }
     }

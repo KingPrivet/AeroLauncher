@@ -1134,16 +1134,23 @@ bool ResourceFolderModel::setUpdateLock(const QModelIndexList& indexes, EnableAc
                 break;
         }
 
+        // A bulk lock/unlock may contain resources already in the desired state.
         if (resource->lockUpdate() == lockUpdate) {
-            succeeded = false;
             continue;
         }
 
         auto meta = resource->metadata();
         if (meta) {
-            meta->lockUpdate = lockUpdate;
-            Metadata::update(indexDir(), *meta.get());
-            resource->setMetadata(*meta.get());
+            // metadata() shares the current in-memory state. Do not change it
+            // until the new index has been written successfully.
+            auto replacement = *meta;
+            replacement.lockUpdate = lockUpdate;
+            if (auto result = Metadata::update(indexDir(), replacement); !result) {
+                qWarning() << "Could not save update lock for" << resource->internalId() << result.error();
+                succeeded = false;
+                continue;
+            }
+            resource->setMetadata(replacement);
 
             if (versionColumn != -1) {
                 emit dataChanged(index(row, versionColumn), index(row, versionColumn));

@@ -191,6 +191,31 @@ class PackwizTest : public QObject {
         QCOMPARE(removed.removals, (QStringList{ "mods/a.jar", "mods/b.jar.disabled" }));
     }
 
+    void modrinth_distinguishes_case_sensitive_hardlinks()
+    {
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        const QDir game(temporary.path());
+        const auto hash = QCryptographicHash::hash("shared content", QCryptographicHash::Sha512);
+        const Modrinth::PackFile old{ "mods/Foo.jar", QCryptographicHash::Sha512, hash, {}, true };
+        const Modrinth::PackFile next{ "mods/foo.jar", QCryptographicHash::Sha512, hash, {}, true };
+        QVERIFY(FS::write(game.filePath(old.path), "shared content"));
+        if (QFileInfo::exists(game.filePath(next.path)))
+            QSKIP("This filesystem has case-insensitive directory entries");
+        std::error_code ec;
+        std::filesystem::create_hard_link(StringUtils::toStdString(game.filePath(old.path)),
+                                          StringUtils::toStdString(game.filePath(next.path)), ec);
+        if (ec)
+            QSKIP("This filesystem does not support hardlinks");
+        const auto plan = Modrinth::planUpdate(game, { old }, { next });
+        // The two names share file identity but are distinct directory
+        // entries. Removing the old name must not affect the retained one.
+        QVERIFY(plan.downloads.empty());
+        QCOMPARE(plan.removals, QStringList{ old.path });
+        QVERIFY(QFile::remove(game.filePath(plan.removals.front())));
+        QCOMPARE(FS::read(game.filePath(next.path)).value_or(QByteArray()), QByteArray("shared content"));
+    }
+
     void curseforge_installed_lookup_uses_project_id()
     {
         QTemporaryDir temporary;

@@ -82,23 +82,142 @@ QString EnsureMetadataTask::getExistingHash(Resource* resource)
     return {};
 }
 
+bool EnsureMetadataTask::canAbort() const
+{
+    return !m_currentTask || !m_currentTask->isRunning() || m_currentTask->canAbort();
+}
+
+void EnsureMetadataTask::start()
+{
+    if (!isRunning()) {
+        m_cancelRequested = false;
+        m_stageError.clear();
+    }
+    Task::start();
+}
+
 bool EnsureMetadataTask::abort()
 {
-    // Prevent sending signals to a dead object
-    QObject::disconnect(this, nullptr, nullptr, nullptr);
-
-    if (m_currentTask) {
-        return m_currentTask->abort();
+    if (!isRunning() || m_cancelRequested)
+        return true;
+    const auto active = m_currentTask;
+    if (!canAbort())
+        return false;
+    m_cancelRequested = true;
+    // If the child is delivering a terminal signal already, its finished()
+    // callback will complete cancellation after any synchronous parsing has
+    // unwound. Do not disconnect the parent's listeners or release staging.
+    if (active && active->isRunning() && !active->abort()) {
+        m_cancelRequested = false;
+        return false;
     }
     return true;
 }
 
+Task::Ptr EnsureMetadataTask::createVersionsTask()
+{
+    switch (m_provider) {
+        case ModPlatform::ResourceProvider::MODRINTH:
+            return modrinthVersionsTask();
+        case ModPlatform::ResourceProvider::FLAME:
+            return flameVersionsTask();
+    }
+    return nullptr;
+}
+
+Task::Ptr EnsureMetadataTask::createProjectsTask()
+{
+    switch (m_provider) {
+        case ModPlatform::ResourceProvider::MODRINTH:
+            return modrinthProjectsTask();
+        case ModPlatform::ResourceProvider::FLAME:
+            return flameProjectsTask();
+    }
+    return nullptr;
+}
+
+void EnsureMetadataTask::stageFailed(const QString& reason, FailurePolicy policy)
+{
+    if (m_cancelRequested) {
+        emitAborted();
+        return;
+    }
+    if (policy == FailurePolicy::BestEffort) {
+        // A version lookup is optional metadata, not the already verified
+        // resource files. Report the unresolved resources so callers can
+        // try another provider, without starting this provider's projects.
+        logWarning(tr("Could not look up resource versions from %1: %2")
+                       .arg(ModPlatform::ProviderCapabilities::readableName(m_provider), reason));
+        finishMetadata();
+    } else {
+        emitFailed(reason);
+    }
+}
+
+void EnsureMetadataTask::runStage(Task::Ptr stage, std::function<void()> onSuccess, FailurePolicy policy)
+{
+    if (!isRunning())
+        return;
+    if (m_cancelRequested) {
+        emitAborted();
+        return;
+    }
+    if (!stage) {
+        stageFailed(tr("Could not start metadata lookup."), policy);
+        return;
+    }
+    auto weak = stage.toWeakRef();
+    connect(stage.get(), &Task::finished, this, [this, weak, onSuccess = std::move(onSuccess), policy] {
+        const auto completed = weak.lock();
+        if (!isRunning() || !completed || completed.get() != m_currentTask.get())
+            return;
+        m_currentTask.reset();
+        if (completed->getState() == State::AbortedByUser || m_cancelRequested) {
+            emitAborted();
+        } else if (!completed->wasSuccessful()) {
+            stageFailed(completed->failReason(), policy);
+        } else if (!m_stageError.isEmpty()) {
+            stageFailed(m_stageError, policy);
+        } else {
+            onSuccess();
+        }
+    });
+    m_currentTask = stage;
+    stage->start();
+}
+
+void EnsureMetadataTask::finishMetadata()
+{
+    if (!isRunning())
+        return;
+    for (const auto& key : m_resources.keys()) {
+        if (m_cancelRequested)
+            break;
+        emitFail(m_resources.value(key), key, RemoveFromList::No);
+    }
+    if (m_cancelRequested) {
+        emitAborted();
+        return;
+    }
+    m_resources.clear();
+    emitSucceeded();
+}
+
 void EnsureMetadataTask::executeTask()
 {
+    if (!isRunning())
+        return;
     setStatus(tr("Checking if resources have metadata..."));
 
-    for (auto* resource : m_resources) {
-        if (!resource->valid()) {
+    for (const auto& key : m_resources.keys()) {
+        if (m_cancelRequested)
+            break;
+        auto* resource = m_resources.value(key);
+        if (!resource || !resource->valid()) {
+            if (!resource) {
+                emitFail(nullptr, key);
+                continue;
+            }
             qDebug() << "Resource" << resource->name() << "is invalid!";
             emitFail(resource);
             continue;
@@ -117,55 +236,17 @@ void EnsureMetadataTask::executeTask()
         }
     }
 
-    Task::Ptr versionTask;
-
-    switch (m_provider) {
-        case (ModPlatform::ResourceProvider::MODRINTH):
-            versionTask = modrinthVersionsTask();
-            break;
-        case (ModPlatform::ResourceProvider::FLAME):
-            versionTask = flameVersionsTask();
-            break;
+    if (m_cancelRequested) {
+        emitAborted();
+        return;
     }
 
-    auto invalidadeLeftover = [this] {
-        for (auto resource = m_resources.constBegin(); resource != m_resources.constEnd(); resource++) {
-            emitFail(resource.value(), resource.key(), RemoveFromList::No);
-        }
-        m_resources.clear();
-
-        emitSucceeded();
-    };
-
-    connect(versionTask.get(), &Task::finished, this, [this, invalidadeLeftover] {
-        Task::Ptr projectTask;
-
-        switch (m_provider) {
-            case (ModPlatform::ResourceProvider::MODRINTH):
-                projectTask = modrinthProjectsTask();
-                break;
-            case (ModPlatform::ResourceProvider::FLAME):
-                projectTask = flameProjectsTask();
-                break;
-        }
-
-        if (!projectTask) {
-            invalidadeLeftover();
-            return;
-        }
-
-        connect(projectTask.get(), &Task::finished, this, [this, invalidadeLeftover, projectTask] {
-            invalidadeLeftover();
-            projectTask->deleteLater();
-            if (m_currentTask) {
-                m_currentTask.reset();
-            }
-        });
-        connect(projectTask.get(), &Task::failed, this, &EnsureMetadataTask::emitFailed);
-
-        m_currentTask = projectTask;
-        projectTask->start();
-    });
+    if (m_resources.isEmpty()) {
+        // All resources are already covered, or this pack has no mods.
+        // Do not make an empty version lookup request.
+        finishMetadata();
+        return;
+    }
 
     if (m_resources.size() > 1) {
         setStatus(tr("Requesting metadata information from %1...").arg(ModPlatform::ProviderCapabilities::readableName(m_provider)));
@@ -174,12 +255,24 @@ void EnsureMetadataTask::executeTask()
                       .arg(ModPlatform::ProviderCapabilities::readableName(m_provider), m_resources.begin().value()->name()));
     }
 
-    m_currentTask = versionTask;
-    versionTask->start();
+    if (m_cancelRequested) {
+        emitAborted();
+        return;
+    }
+    runStage(createVersionsTask(), [this] {
+        auto projectTask = createProjectsTask();
+        if (!projectTask) {
+            finishMetadata();
+            return;
+        }
+        runStage(std::move(projectTask), [this] { finishMetadata(); });
+    }, FailurePolicy::BestEffort);
 }
 
 void EnsureMetadataTask::emitReady(Resource* resource, QString key, RemoveFromList remove)
 {
+    if (m_cancelRequested)
+        return;
     if (!resource) {
         qCritical() << "Tried to mark a null resource as ready.";
         if (!key.isEmpty()) {
@@ -202,6 +295,8 @@ void EnsureMetadataTask::emitReady(Resource* resource, QString key, RemoveFromLi
 
 void EnsureMetadataTask::emitFail(Resource* resource, QString key, RemoveFromList remove)
 {
+    if (m_cancelRequested)
+        return;
     if (!resource) {
         qCritical() << "Tried to mark a null resource as failed.";
         if (!key.isEmpty()) {
@@ -236,17 +331,21 @@ Task::Ptr EnsureMetadataTask::modrinthVersionsTask()
     }
 
     connect(verTask.get(), &Task::succeeded, this, [this, response] {
+        if (!isRunning() || m_cancelRequested)
+            return;
         auto obj = Json::requireObject(*response);
         if (!obj) {
             qWarning() << "Error while parsing JSON response from Modrinth::CurrentVersions:" << obj.error();
             qWarning() << *response;
 
-            failed(obj.error());
+            m_stageError = obj.error();
             return;
         }
 
         const auto& entries = obj.value();
         for (auto& hash : m_resources.keys()) {
+            if (m_cancelRequested)
+                break;
             auto* resource = m_resources.find(hash).value();
 
             auto parse = [this, &hash, &entries, resource]() -> Result<> {
@@ -286,6 +385,8 @@ Task::Ptr EnsureMetadataTask::modrinthProjectsTask()
     if (addonIds.size() == 1) {
         auto [projTask, response] = ModrinthAPI::get().getProjectTask(*addonIds.keyBegin());
         connect(projTask.get(), &Task::succeeded, this, [this, response, addonIds] {
+            if (!isRunning() || m_cancelRequested)
+                return;
             auto hash = addonIds.find(response->addonId.toString()).value();
 
             auto resourceIter = m_resources.find(hash);
@@ -310,6 +411,8 @@ Task::Ptr EnsureMetadataTask::modrinthProjectsTask()
     }
 
     connect(projTask.get(), &Task::succeeded, this, [this, response, addonIds] {
+        if (!isRunning() || m_cancelRequested)
+            return;
         auto doc = Json::requireDocument(*response).and_then([addonIds](const auto& v) { return Json::requireArray(v); });
         if (!doc) {
             qWarning() << "Error while parsing JSON response from Modrinth projects task:" << doc.error();
@@ -318,6 +421,8 @@ Task::Ptr EnsureMetadataTask::modrinthProjectsTask()
         }
 
         for (auto entry : doc.value()) {
+            if (m_cancelRequested)
+                break;
             ModPlatform::IndexedPack pack;
 
             auto parse = [this, &entry, &pack, &addonIds]() -> Result<> {
@@ -359,12 +464,14 @@ Task::Ptr EnsureMetadataTask::flameVersionsTask()
     auto [verTask, response] = FlameAPI::matchFingerprints(fingerprints);
 
     connect(verTask.get(), &Task::succeeded, this, [this, response] {
+        if (!isRunning() || m_cancelRequested)
+            return;
         auto obj = Json::requireObject(*response);
         if (!obj) {
             qWarning() << "Error while parsing JSON response from Flame::CurrentVersions:" << obj.error();
             qWarning() << *response;
 
-            failed(obj.error());
+            m_stageError = obj.error();
             return;
         }
 
@@ -383,6 +490,8 @@ Task::Ptr EnsureMetadataTask::flameVersionsTask()
         }
 
         for (auto match : dataObj.value()) {
+            if (m_cancelRequested)
+                break;
             auto matchObj = match.toObject();
             auto fileObj = matchObj["file"].toObject();
 
@@ -435,6 +544,8 @@ Task::Ptr EnsureMetadataTask::flameProjectsTask()
     if (addonIds.size() == 1) {
         auto [projTask, response] = FlameAPI::get().getProjectTask(*addonIds.keyBegin());
         connect(projTask.get(), &Task::succeeded, this, [this, response, addonIds] {
+            if (!isRunning() || m_cancelRequested)
+                return;
             auto hash = addonIds.find(response->addonId.toString()).value();
 
             auto resourceIter = m_resources.find(hash);
@@ -459,6 +570,8 @@ Task::Ptr EnsureMetadataTask::flameProjectsTask()
     }
 
     connect(projTask.get(), &Task::succeeded, this, [this, response, addonIds] {
+        if (!isRunning() || m_cancelRequested)
+            return;
         auto entries = Json::requireObject(*response).and_then([addonIds](const auto& v) { return Json::requireArray(v, "data"); });
         if (!entries) {
             qWarning() << "Error while parsing JSON response from Flame projects task:" << entries.error();
@@ -467,6 +580,8 @@ Task::Ptr EnsureMetadataTask::flameProjectsTask()
         }
 
         for (auto entry : entries.value()) {
+            if (m_cancelRequested)
+                break;
             auto entryObj = Json::requireObject(entry);
             if (!entryObj) {
                 qDebug() << entryObj.error();
@@ -504,6 +619,8 @@ Task::Ptr EnsureMetadataTask::flameProjectsTask()
 
 void EnsureMetadataTask::updateMetadata(ModPlatform::IndexedPack& pack, ModPlatform::IndexedVersion& ver, Resource* resource)
 {
+    if (!isRunning() || m_cancelRequested || !m_stageError.isEmpty())
+        return;
     // Prevent file name mismatch
     ver.fileName = resource->fileinfo().fileName();
     if (ver.fileName.endsWith(".disabled")) {
@@ -512,7 +629,11 @@ void EnsureMetadataTask::updateMetadata(ModPlatform::IndexedPack& pack, ModPlatf
 
     auto task = makeShared<LocalResourceUpdateTask>(m_indexDir, pack, ver, m_lockUpdate);
 
-    connect(task.get(), &Task::finished, this, [this, &pack, resource] { updateMetadataCallback(pack, resource); });
+    connect(task.get(), &Task::succeeded, this, [this, pack, resource]() mutable { updateMetadataCallback(pack, resource); });
+    connect(task.get(), &Task::failed, this, [this, resource](const QString& reason) {
+        m_stageError = tr("Could not write metadata for '%1': %2").arg(resource->name(), reason);
+        emitFail(resource);
+    });
 
     m_updateMetadataTasks[ModPlatform::ProviderCapabilities::name(pack.provider) + pack.addonId.toString()] = task;
     task->start();
@@ -520,10 +641,15 @@ void EnsureMetadataTask::updateMetadata(ModPlatform::IndexedPack& pack, ModPlatf
 
 void EnsureMetadataTask::updateMetadataCallback(ModPlatform::IndexedPack& pack, Resource* resource)
 {
+    if (!isRunning() || m_cancelRequested)
+        return;
     QDir tmpIndexDir(m_indexDir);
-    auto metadata = Metadata::get(tmpIndexDir, pack.slug);
-    if (!metadata.isValid()) {
+    // LocalResourceUpdateTask can retain an existing slug when the API did
+    // not supply one. Read back that resource by id in that case.
+    auto metadata = pack.slug.isEmpty() ? Metadata::get(tmpIndexDir, pack.addonId) : Metadata::get(tmpIndexDir, pack.slug);
+    if (!metadata.isValid() || metadata.provider != pack.provider || metadata.projectId != pack.addonId) {
         qCritical() << "Failed to generate metadata at last step!";
+        m_stageError = tr("Could not read the generated metadata for '%1'.").arg(resource->name());
         emitFail(resource);
         return;
     }

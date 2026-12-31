@@ -9,6 +9,7 @@
 #include <tasks/SequentialTask.h>
 #include <tasks/Task.h>
 #include "net/NetJob.h"
+#include "modplatform/EnsureMetadataTask.h"
 
 #include <array>
 
@@ -67,6 +68,61 @@ class LateSuccessTask : public Task {
 class FailingTask : public Task {
    private:
     void executeTask() override { emitFailed("expected failure"); }
+};
+
+class LateFailureTask : public Task {
+   public:
+    bool canAbort() const override { return true; }
+    bool abort() override
+    {
+        QTimer::singleShot(0, this, [this] { emitFailed("late network failure"); });
+        return true;
+    }
+   private:
+    void executeTask() override {}
+};
+
+class ManuallyCompletedTask : public Task {
+   public:
+    bool canAbort() const override { return true; }
+    bool abort() override { return false; }
+    void complete() { emitSucceeded(); }
+   private:
+    void executeTask() override {}
+};
+
+class MetadataResourceFixture : public Resource {
+   public:
+    MetadataResourceFixture() : Resource(QFileInfo())
+    {
+        m_type = ResourceType::SINGLEFILE;
+        m_status = ResourceStatus::NoMetadata;
+        m_name = QStringLiteral("test resource");
+        m_internalId = QStringLiteral("test.jar");
+    }
+};
+
+class MetadataTaskHarness : public EnsureMetadataTask {
+   public:
+    MetadataTaskHarness(Task::Ptr versions, Task::Ptr projects, QHash<QString, Resource*>& resources,
+                        ModPlatform::ResourceProvider provider = ModPlatform::ResourceProvider::MODRINTH)
+        : EnsureMetadataTask(resources, QDir(), provider), m_versions(std::move(versions)), m_projects(std::move(projects)) {}
+    int versionCreations = 0;
+    int projectCreations = 0;
+   protected:
+    Task::Ptr createVersionsTask() override
+    {
+        ++versionCreations;
+        return m_versions;
+    }
+    Task::Ptr createProjectsTask() override
+    {
+        ++projectCreations;
+        return m_projects;
+    }
+   private:
+    Task::Ptr m_versions;
+    Task::Ptr m_projects;
 };
 
 class BigConcurrentTask : public ConcurrentTask {
@@ -259,6 +315,207 @@ class TaskTest : public QObject {
         QTRY_COMPARE(finished.count(), 1);
         QCOMPARE(sequence.getState(), Task::State::Failed);
         QCOMPARE(unused->getState(), Task::State::Inactive);
+    }
+
+    void test_metadata_abort_waits_for_current_stage_data()
+    {
+        QTest::addColumn<bool>("projectPhase");
+        QTest::addColumn<int>("completion");
+        QTest::newRow("versions-abort") << false << 0;
+        QTest::newRow("versions-late-success") << false << 1;
+        QTest::newRow("versions-late-failure") << false << 2;
+        QTest::newRow("projects-abort") << true << 0;
+        QTest::newRow("projects-late-success") << true << 1;
+        QTest::newRow("projects-late-failure") << true << 2;
+    }
+
+    void test_metadata_abort_waits_for_current_stage()
+    {
+        QFETCH(bool, projectPhase);
+        QFETCH(int, completion);
+        Task::Ptr active;
+        if (completion == 1)
+            active = makeShared<LateSuccessTask>();
+        else if (completion == 2)
+            active = makeShared<LateFailureTask>();
+        else
+            active = makeShared<DeferredAbortTask>();
+        Task::Ptr inactive = makeShared<BasicTask>();
+        const auto versions = projectPhase ? inactive : active;
+        const auto projects = projectPhase ? active : inactive;
+        MetadataResourceFixture resource;
+        QHash<QString, Resource*> resources{ { "hash", &resource } };
+        MetadataTaskHarness task(versions, projects, resources);
+        QSignalSpy finished(&task, &Task::finished);
+        QSignalSpy aborted(&task, &Task::aborted);
+        QSignalSpy failed(&task, &Task::failed);
+        QSignalSpy succeeded(&task, &Task::succeeded);
+        int unresolvedResources = 0;
+        connect(&task, &EnsureMetadataTask::metadataFailed, &task, [&unresolvedResources](Resource*) { ++unresolvedResources; });
+        task.start();
+        QVERIFY(active->isRunning());
+        QVERIFY(task.canAbort());
+        QVERIFY(task.abort());
+        QVERIFY(task.abort()); // repeated user request is idempotent
+        QCOMPARE(finished.count(), 0);
+        QVERIFY(task.isRunning());
+        QTRY_COMPARE(finished.count(), 1);
+        QCOMPARE(task.getState(), Task::State::AbortedByUser);
+        QCOMPARE(aborted.count(), 1);
+        QCOMPARE(failed.count(), 0);
+        QCOMPARE(succeeded.count(), 0);
+        QCOMPARE(unresolvedResources, 0);
+        QCOMPARE(task.projectCreations, projectPhase ? 1 : 0);
+        if (!projectPhase)
+            QCOMPARE(projects->getState(), Task::State::Inactive);
+    }
+
+    void test_metadata_project_failure_emits_only_failed()
+    {
+        Task::Ptr failure = makeShared<FailingTask>();
+        Task::Ptr success = makeShared<BasicTask>();
+        MetadataResourceFixture resource;
+        QHash<QString, Resource*> resources{ { "hash", &resource } };
+        MetadataTaskHarness task(success, failure, resources);
+        QSignalSpy finished(&task, &Task::finished);
+        QSignalSpy aborted(&task, &Task::aborted);
+        QSignalSpy failed(&task, &Task::failed);
+        QSignalSpy succeeded(&task, &Task::succeeded);
+        task.start();
+        QCOMPARE(task.getState(), Task::State::Failed);
+        QCOMPARE(finished.count(), 1);
+        QCOMPARE(aborted.count(), 0);
+        QCOMPARE(failed.count(), 1);
+        QCOMPARE(succeeded.count(), 0);
+        QCOMPARE(task.projectCreations, 1);
+    }
+
+    void test_metadata_empty_does_not_contact_provider_data()
+    {
+        QTest::addColumn<bool>("alreadyCovered");
+        QTest::newRow("no resources") << false;
+        QTest::newRow("all resources already have metadata") << true;
+    }
+
+    void test_metadata_empty_does_not_contact_provider()
+    {
+        QFETCH(bool, alreadyCovered);
+        Task::Ptr versions = makeShared<BasicTask>();
+        Task::Ptr projects = makeShared<BasicTask>();
+        QHash<QString, Resource*> empty;
+        MetadataResourceFixture resource;
+        if (alreadyCovered) {
+            Metadata::ModStruct metadata{};
+            metadata.slug = "sample";
+            metadata.name = "sample";
+            metadata.projectId = "sample-id";
+            metadata.provider = ModPlatform::ResourceProvider::MODRINTH;
+            resource.setMetadata(metadata);
+            empty.insert("hash", &resource);
+        }
+        MetadataTaskHarness task(versions, projects, empty);
+        QSignalSpy finished(&task, &Task::finished);
+        int ready = 0;
+        connect(&task, &EnsureMetadataTask::metadataReady, &task, [&ready](Resource*) { ++ready; });
+        task.start();
+        QVERIFY(task.wasSuccessful());
+        QCOMPARE(finished.count(), 1);
+        QCOMPARE(task.versionCreations, 0);
+        QCOMPARE(task.projectCreations, 0);
+        QCOMPARE(ready, alreadyCovered ? 1 : 0);
+        QCOMPARE(versions->getState(), Task::State::Inactive);
+        QCOMPARE(projects->getState(), Task::State::Inactive);
+    }
+
+    void test_metadata_version_failure_continues_to_fallback_provider()
+    {
+        MetadataResourceFixture resource;
+        QHash<QString, Resource*> resources{ { "hash", &resource } };
+        auto versions = makeShared<FailingTask>();
+        auto unusedProjects = makeShared<BasicTask>();
+        auto first = makeShared<MetadataTaskHarness>(versions, unusedProjects, resources, ModPlatform::ResourceProvider::MODRINTH);
+        auto secondTry = makeShared<SequentialTask>();
+        auto installation = makeShared<BasicTask>();
+        shared_qobject_ptr<MetadataTaskHarness> second;
+        auto alternativeVersions = makeShared<BasicTask>();
+        auto alternativeProjects = makeShared<BasicTask>();
+        SequentialTask sequence;
+        int unresolvedResources = 0;
+        // ResourceUpdateDialog adds the other provider to its fallback
+        // sequence when the first reports an unresolved resource.
+        connect(first.get(), &EnsureMetadataTask::metadataFailed, &sequence, [&](Resource* unresolved) {
+            QCOMPARE(unresolved, static_cast<Resource*>(&resource));
+            ++unresolvedResources;
+            QHash<QString, Resource*> retry{ { "alternateHash", unresolved } };
+            second = makeShared<MetadataTaskHarness>(alternativeVersions, alternativeProjects, retry, ModPlatform::ResourceProvider::FLAME);
+            secondTry->addTask(second);
+        });
+        QSignalSpy firstWarnings(first.get(), &Task::warningLogged);
+        QSignalSpy firstFailed(first.get(), &Task::failed);
+        QSignalSpy firstSucceeded(first.get(), &Task::succeeded);
+        QSignalSpy firstFinished(first.get(), &Task::finished);
+        sequence.addTask(first);
+        sequence.addTask(secondTry);
+        sequence.addTask(installation);
+        sequence.start();
+        QTRY_VERIFY(sequence.wasSuccessful());
+        QCOMPARE(firstWarnings.count(), 1);
+        QCOMPARE(firstFailed.count(), 0);
+        QCOMPARE(firstSucceeded.count(), 1);
+        QCOMPARE(firstFinished.count(), 1);
+        QCOMPARE(unresolvedResources, 1);
+        QCOMPARE(first->projectCreations, 0);
+        QCOMPARE(unusedProjects->getState(), Task::State::Inactive);
+        QVERIFY(second);
+        QCOMPARE(second->versionCreations, 1);
+        QCOMPARE(second->projectCreations, 1);
+        QVERIFY(alternativeVersions->wasSuccessful());
+        QVERIFY(alternativeProjects->wasSuccessful());
+        QVERIFY(installation->wasSuccessful());
+    }
+
+    void test_metadata_cancel_from_versions_success_signal()
+    {
+        auto versions = makeShared<ManuallyCompletedTask>();
+        auto projects = makeShared<BasicTask>();
+        MetadataResourceFixture resource;
+        QHash<QString, Resource*> resources{ { "hash", &resource } };
+        MetadataTaskHarness task(versions, projects, resources);
+        QSignalSpy finished(&task, &Task::finished);
+        QSignalSpy aborted(&task, &Task::aborted);
+        connect(versions.get(), &Task::succeeded, &task, [&task, &finished] {
+            QVERIFY(task.abort());
+            // A cancellation from inside parsing must wait for the child's
+            // finished signal before releasing instance staging.
+            QCOMPARE(finished.count(), 0);
+        });
+        task.start();
+        versions->complete();
+        QCOMPARE(aborted.count(), 1);
+        QCOMPARE(finished.count(), 1);
+        QCOMPARE(task.projectCreations, 0);
+        QCOMPARE(projects->getState(), Task::State::Inactive);
+    }
+
+    void test_metadata_refused_abort_does_not_cancel_success()
+    {
+        auto versions = makeShared<ManuallyCompletedTask>();
+        auto projects = makeShared<BasicTask>();
+        MetadataResourceFixture resource;
+        QHash<QString, Resource*> resources{ { "hash", &resource } };
+        MetadataTaskHarness task(versions, projects, resources);
+        QSignalSpy finished(&task, &Task::finished);
+        QSignalSpy aborted(&task, &Task::aborted);
+        QSignalSpy succeeded(&task, &Task::succeeded);
+        task.start();
+        QVERIFY(!task.abort());
+        QCOMPARE(finished.count(), 0);
+        versions->complete();
+        QCOMPARE(task.projectCreations, 1);
+        QVERIFY(projects->wasSuccessful());
+        QCOMPARE(succeeded.count(), 1);
+        QCOMPARE(aborted.count(), 0);
+        QCOMPARE(finished.count(), 1);
     }
 
     void test_SetStatus_NoMultiStep()

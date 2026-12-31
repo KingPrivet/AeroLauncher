@@ -59,6 +59,7 @@ class ModrinthCreationTask final : public InstanceTask {
     std::vector<File> m_files;
     bool m_parsedManifest = false;
     Task::Ptr m_task;
+    bool m_cancelRequested = false;
 
     std::optional<BaseInstance*> m_oldInstance;
     std::unique_ptr<MinecraftInstance> m_newInstance;

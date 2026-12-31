@@ -456,11 +456,25 @@ class FileSystemTest : public QObject {
 
     void test_hard_link()
     {
-        QString folder = QFINDTESTDATA("testdata/FileSystem/test_folder");
-        auto f = [&folder]() {
-            // use working dir to prevent makeing a hard link to a tmpfs or across devices
+        const QString fixture = QFINDTESTDATA("testdata/FileSystem/test_folder");
+        QVERIFY(!fixture.isEmpty());
+        auto f = [&fixture](bool trailingSlash) {
+            // CTest can run in a build directory on a different filesystem from
+            // QFINDTESTDATA (e.g. a container with a bind-mounted checkout).
+            // Stage a real copy of the fixture and link to a sibling directory,
+            // so the test exercises hard links without crossing devices.
             QTemporaryDir tempDir("./tmp");
-            tempDir.setAutoRemove(true);
+            QVERIFY(tempDir.isValid());
+            QString folder = QDir(tempDir.path()).absoluteFilePath("source");
+            const fs::path source(StringUtils::toStdString(folder));
+            std::error_code copyError;
+            fs::copy(fs::path(StringUtils::toStdString(fixture)), source, fs::copy_options::recursive, copyError);
+            QVERIFY2(!copyError, copyError.message().c_str());
+            QVERIFY(fs::is_regular_file(source / "pack.mcmeta"));
+
+            if (trailingSlash)
+                folder.append('/');
+            QCOMPARE(folder.endsWith('/'), trailingSlash);
             qDebug() << "From:" << folder << "To:" << tempDir.path();
 
             QDir target_dir(FS::PathCombine(tempDir.path(), "test_folder"));
@@ -469,19 +483,21 @@ class FileSystemTest : public QObject {
             FS::create_link lnk(folder, target_dir.path());
             lnk.useHardLinks(true);
             lnk.debug(true);
-            if (!lnk()) {
-                qDebug() << "Link Failed!" << lnk.getOSError().value() << lnk.getOSError().message().c_str();
-            }
+            const bool linked = lnk();
+            QVERIFY2(linked, lnk.getOSError().message().c_str());
 
-            for (auto entry : target_dir.entryList()) {
-                qDebug() << entry;
-                QFileInfo entry_lnk_info(target_dir.filePath(entry));
-                QVERIFY(!entry_lnk_info.isSymLink());
-                QFileInfo entry_orig_info(QDir(folder).filePath(entry));
-                if (!entry_lnk_info.isDir()) {
-                    qDebug() << "hard link equivalency?" << entry_lnk_info.absoluteFilePath() << "vs" << entry_orig_info.absoluteFilePath();
-                    QVERIFY(fs::equivalent(fs::path(StringUtils::toStdString(entry_lnk_info.absoluteFilePath())),
-                                           fs::path(StringUtils::toStdString(entry_orig_info.absoluteFilePath()))));
+            // Every file, including hidden and nested entries, must be a real
+            // hard link to its staged original, rather than a copy or symlink.
+            const fs::path target(StringUtils::toStdString(target_dir.absolutePath()));
+            for (const auto& entry : fs::recursive_directory_iterator(source)) {
+                const auto linkedPath = target / entry.path().lexically_relative(source);
+                QVERIFY(fs::exists(linkedPath));
+                QVERIFY(!fs::is_symlink(linkedPath));
+                if (entry.is_directory()) {
+                    QVERIFY(fs::is_directory(linkedPath));
+                } else {
+                    QVERIFY(fs::is_regular_file(linkedPath));
+                    QVERIFY(fs::equivalent(linkedPath, entry.path()));
                 }
             }
 
@@ -493,14 +509,8 @@ class FileSystemTest : public QObject {
             QVERIFY(target_dir.entryList().contains("assets"));
         };
 
-        // first try variant without trailing /
-        QVERIFY(!folder.endsWith('/'));
-        f();
-
-        // then variant with trailing /
-        folder.append('/');
-        QVERIFY(folder.endsWith('/'));
-        f();
+        f(false);
+        f(true);
     }
 
     void test_link_with_blacklist()

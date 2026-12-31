@@ -55,6 +55,37 @@ jobs:
           name: windows-x64
           path: dist/*
           if-no-files-found: error
+      - uses: actions/upload-artifact@v7.0.2
+        if: github.repository == 'KingPrivet/AeroLauncher' && github.ref == 'refs/heads/release/aero-1.0.1' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        with:
+          name: windows-version-upgrade-scripts
+          path: .github/actions/package/windows/windows-version-upgrade-*.ps1
+          include-hidden-files: true
+          if-no-files-found: error
+
+  windows-version-upgrade:
+    name: Windows real v1.0.0 upgrade
+    needs: windows
+    if: github.repository == 'KingPrivet/AeroLauncher' && github.ref == 'refs/heads/release/aero-1.0.1' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: windows-2022
+    timeout-minutes: 20
+    # Fresh VM, no checkout, no repository token permissions, no secrets.
+    # The host harness gives the installers a standard local user and a
+    # separate profile/environment rather than executing as runneradmin.
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: windows-x64
+          path: candidate
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: windows-version-upgrade-scripts
+          path: tests
+      - name: Verify published installer and run non-elevated migration
+        shell: pwsh
+        run: |
+          & "$PWD/tests/windows-version-upgrade-host.ps1" -Installer "$PWD/candidate/AeroLauncher-Setup.exe" -ChildScript "$PWD/tests/windows-version-upgrade-user.ps1"
 
   deb:
     name: Native DEB (${{ matrix.distro }})

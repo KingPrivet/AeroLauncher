@@ -32,18 +32,33 @@
 
 bool ModrinthCreationTask::abort()
 {
+    if (!isRunning())
+        return true;
     if (!canAbort()) {
         return false;
     }
+    if (m_cancelRequested)
+        return true;
 
-    if (m_task) {
-        m_task->abort();
+    const auto active = m_task;
+    if (active && active->isRunning()) {
+        if (!active->canAbort())
+            return false;
+        // The child's terminal signal, not the request to cancel, owns
+        // completion. The instance staging directory must remain until then.
+        m_cancelRequested = true;
+        const bool accepted = active->abort();
+        if (!accepted)
+            m_cancelRequested = false;
+        return accepted;
     }
     return InstanceTask::abort();
 }
 
 void ModrinthCreationTask::executeTask()
 {
+    m_cancelRequested = false;
+    setAbortable(false);
     auto* instanceList = APPLICATION->instances();
 
     // FIXME: How to handle situations when there's more than one install already for a given modpack?
@@ -292,8 +307,14 @@ void ModrinthCreationTask::createInstance()
     }
 
     connect(downloadMods.get(), &NetJob::succeeded, this, &ModrinthCreationTask::ensureMetaLoop);
-    connect(downloadMods.get(), &NetJob::failed, this, &ModrinthCreationTask::emitFailed);
-    connect(downloadMods.get(), &NetJob::aborted, this, &ModrinthCreationTask::emitAborted);
+    connect(downloadMods.get(), &NetJob::failed, this, [this](const QString& reason) {
+        if (isRunning())
+            emitFailed(reason);
+    });
+    connect(downloadMods.get(), &NetJob::aborted, this, [this] {
+        if (isRunning())
+            emitAborted();
+    });
     connect(downloadMods.get(), &NetJob::progress, this, [this](qint64 current, qint64 total) {
         setDetails(tr("%1 out of %2 complete").arg(current).arg(total));
         setProgress(current, total);
@@ -302,8 +323,9 @@ void ModrinthCreationTask::createInstance()
 
     setStatus(tr("Downloading mods..."));
     m_task = downloadMods;
-    setAbortable(true);
     downloadMods->start();
+    if (isRunning() && downloadMods->isRunning())
+        setAbortable(true);
 }
 
 bool ModrinthCreationTask::parseManifest(const QString& indexPath, std::vector<File>& files, bool setInternalData, bool showOptionalDialog)
@@ -435,20 +457,36 @@ bool ModrinthCreationTask::parseManifest(const QString& indexPath, std::vector<F
 
 void ModrinthCreationTask::ensureMetaLoop()
 {
+    if (!isRunning())
+        return;
+    if (m_cancelRequested) {
+        emitAborted();
+        return;
+    }
+    setAbortable(false);
     const QDir folder = FS::PathCombine(m_newInstance->modsRoot(), ".index");
     auto ensureMetadataTask = makeShared<EnsureMetadataTask>(m_resources, folder, ModPlatform::ResourceProvider::MODRINTH);
     ensureMetadataTask->setUpdateLock(true);
     connect(ensureMetadataTask.get(), &Task::succeeded, this, &ModrinthCreationTask::finishInstall);
-    connect(ensureMetadataTask.get(), &Task::failed, this, &ModrinthCreationTask::emitFailed);
-    connect(ensureMetadataTask.get(), &Task::aborted, this, &ModrinthCreationTask::emitAborted);
+    connect(ensureMetadataTask.get(), &Task::failed, this, [this](const QString& reason) {
+        if (isRunning())
+            emitFailed(reason);
+    });
+    connect(ensureMetadataTask.get(), &Task::aborted, this, [this] {
+        if (isRunning())
+            emitAborted();
+    });
     connect(ensureMetadataTask.get(), &Task::progress, this, [this](qint64 current, qint64 total) {
         setDetails(tr("%1 out of %2 complete").arg(current).arg(total));
         setProgress(current, total);
     });
     connect(ensureMetadataTask.get(), &Task::stepProgress, this, &ModrinthCreationTask::propagateStepProgress);
+    connect(ensureMetadataTask.get(), &Task::warningLogged, this, [this](const QString& warning) { logWarning(warning); });
 
-    ensureMetadataTask->start();
     m_task = ensureMetadataTask;
+    ensureMetadataTask->start();
+    if (isRunning() && ensureMetadataTask->isRunning())
+        setAbortable(true);
 }
 
 bool ModrinthCreationTask::promptForUntrustedMods()
@@ -521,6 +559,13 @@ void ModrinthCreationTask::setManagedPack(BaseInstance* instance)
 
 void ModrinthCreationTask::finishInstall()
 {
+    if (!isRunning())
+        return;
+    if (m_cancelRequested) {
+        emitAborted();
+        return;
+    }
+    setAbortable(false);
     m_newInstance->saveNow();
     downloadFiles(m_newInstance.get());
 }

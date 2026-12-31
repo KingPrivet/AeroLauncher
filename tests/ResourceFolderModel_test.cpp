@@ -159,6 +159,55 @@ class ResourceFolderModelTest : public QObject {
         model.stopWatching();
     }
 
+    void test_update_lock_only_changes_after_metadata_save()
+    {
+        const auto file = QFINDTESTDATA("testdata/Resources/supercoolmod.jar");
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        ResourceFolderModel model(QDir(tmp.path()), nullptr, false, false);
+        { EXEC_UPDATE_TASK(model.installResource(file), QVERIFY) }
+        QCOMPARE(model.size(), 1);
+
+        auto& resource = model.at(0);
+        Metadata::ModStruct meta{};
+        meta.slug = "update-lock-test";
+        meta.name = "Update lock test";
+        meta.filename = resource.fileinfo().fileName();
+        meta.provider = ModPlatform::ResourceProvider::FLAME;
+        meta.projectId = 24;
+        meta.fileId = 901;
+        meta.lockUpdate = false;
+        resource.setMetadata(meta);
+        const auto original = resource.metadata();
+
+        // A directory at the exact index filename prevents an atomic file
+        // commit on both Windows and Linux, even when tests run as an admin.
+        const auto indexDir = model.indexDir();
+        const auto indexPath = indexDir.absoluteFilePath(Packwiz::V1::modIndexFileName(indexDir, meta.slug));
+        QVERIFY(QDir().mkpath(indexPath));
+
+        QModelIndexList indexes{ model.index(0, 0) };
+        QVERIFY(indexes.front().isValid());
+        QSignalSpy changes(&model, &ResourceFolderModel::dataChanged);
+        QVERIFY(!model.setUpdateLock(indexes, EnableAction::ENABLE));
+        QVERIFY(!resource.lockUpdate());
+        QVERIFY(!original->lockUpdate);
+        QCOMPARE(changes.count(), 0);
+
+        // A subsequent retry must commit the same state to disk and the model.
+        QVERIFY(QDir().rmdir(indexPath));
+        QVERIFY(model.setUpdateLock(indexes, EnableAction::ENABLE));
+        QVERIFY(resource.lockUpdate());
+        const auto persisted = Metadata::get(indexDir, meta.slug);
+        QVERIFY(persisted.isValid());
+        QVERIFY(persisted.lockUpdate);
+        QCOMPARE(changes.count(), 1);
+
+        // Already locked is not a write failure in a mixed selection.
+        QVERIFY(model.setUpdateLock(indexes, EnableAction::ENABLE));
+        QCOMPARE(changes.count(), 1);
+    }
+
     void test_enable_disable()
     {
         QString folder_resource = QFINDTESTDATA("testdata/Resources/test_folder");

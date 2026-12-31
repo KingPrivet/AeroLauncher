@@ -389,14 +389,26 @@ void ExternalResourcesPage::updateFrame(const QModelIndex& current)
 void ExternalResourcesPage::lockUpdates()
 {
     auto selection = m_filterModel->mapSelectionToSource(m_ui->treeView->selectionModel()->selection());
-    m_model->setUpdateLock(selection.indexes(), EnableAction::ENABLE);
+    if (!m_model->setUpdateLock(selection.indexes(), EnableAction::ENABLE)) {
+        CustomMessageBox::selectable(this, tr("Update Lock"),
+                                     tr("Could not save the update lock for one or more resources. "
+                                        "The affected resources retain their previous state."),
+                                     QMessageBox::Warning)
+            ->exec();
+    }
     updateActions();
 }
 
 void ExternalResourcesPage::unlockUpdates()
 {
     auto selection = m_filterModel->mapSelectionToSource(m_ui->treeView->selectionModel()->selection());
-    m_model->setUpdateLock(selection.indexes(), EnableAction::DISABLE);
+    if (!m_model->setUpdateLock(selection.indexes(), EnableAction::DISABLE)) {
+        CustomMessageBox::selectable(this, tr("Update Lock"),
+                                     tr("Could not save the update lock for one or more resources. "
+                                        "The affected resources retain their previous state."),
+                                     QMessageBox::Warning)
+            ->exec();
+    }
     updateActions();
 }
 

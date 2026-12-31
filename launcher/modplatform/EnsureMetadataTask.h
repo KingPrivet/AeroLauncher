@@ -5,6 +5,7 @@
 #include "modplatform/helpers/HashUtils.h"
 
 #include <QDir>
+#include <functional>
 
 #include "minecraft/mod/Resource.h"
 
@@ -20,11 +21,19 @@ class EnsureMetadataTask : public Task {
 
     Task::Ptr getHashingTask() { return m_hashingTask; }
     void setUpdateLock(bool lockUpdate) { m_lockUpdate = lockUpdate; }
+    bool canAbort() const override;
 
    public slots:
+    void start() override;
     bool abort() override;
    protected slots:
     void executeTask() override;
+
+   protected:
+    // The two stages are separate so a failed or cancelled lookup never
+    // schedules a later network request.
+    virtual Task::Ptr createVersionsTask();
+    virtual Task::Ptr createProjectsTask();
 
    private:
     // FIXME: Move to their own namespace
@@ -33,6 +42,10 @@ class EnsureMetadataTask : public Task {
 
     Task::Ptr flameVersionsTask();
     Task::Ptr flameProjectsTask();
+    enum class FailurePolicy { Fatal, BestEffort };
+    void runStage(Task::Ptr, std::function<void()> onSuccess, FailurePolicy = FailurePolicy::Fatal);
+    void stageFailed(const QString& reason, FailurePolicy);
+    void finishMetadata();
 
     // Helpers
     enum class RemoveFromList : std::uint8_t { Yes, No };
@@ -61,4 +74,6 @@ class EnsureMetadataTask : public Task {
     Task::Ptr m_currentTask;
     QHash<QString, Task::Ptr> m_updateMetadataTasks;
     bool m_lockUpdate = false;
+    bool m_cancelRequested = false;
+    QString m_stageError;
 };

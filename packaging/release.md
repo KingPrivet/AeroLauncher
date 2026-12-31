@@ -22,12 +22,24 @@
    release public. If publication fails, stop and inspect before attempting any
    retry; do not delete or move an existing tag automatically.
 
-Windows checks include actual installer install, upgrade, uninstall, fixtures
+Windows checks include actual installer install, same-version reinstall, uninstall, fixtures
 for shared protocol ownership, the runtime DLLs and Java jars, and launch from
 the installed files on a disposable runner. The app must create its early
 `live.check` and later `main.ready` after the main window is logically visible,
 the Frutiger Aero stylesheet is set and the GUI event loop is running. This does
 not certify pixel layout or test launching Minecraft. No account is needed.
+A separate mandatory disposable Windows runner additionally tests the actual
+published v1.0.0 installer (asset 895782471, 19,470,215 bytes; GitHub-published
+SHA256 dbb2f0a53f45e328a66bc7c1f7221a8b3755e91658e1590018bfff2cb9513b0e).
+It verifies the pinned public release/asset metadata and bytes, and never
+executes an unverified replacement. Both installers run as a new standard
+local user with no inherited CI credentials or SDK paths. This checks the
+old release's actual 12.0.0.0 PE version, installation/registry migration,
+preservation of a foreign protocol handler, removal of old Aero commands, new
+1.0.1 files, and unchanged synthetic world/config data across upgrade and
+uninstall. This separate migration test is not a game launch or a visual
+GUI test. No account or real world is used.
+
 The Windows artifacts are unsigned; there is no Aero signing identity configured.
 
 The built-in updater is disabled until a compatible Aero update channel is
