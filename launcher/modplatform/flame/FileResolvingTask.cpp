@@ -38,15 +38,23 @@ Flame::FileResolvingTask::FileResolvingTask(Flame::Manifest& toProcess) : m_mani
 
 bool Flame::FileResolvingTask::abort()
 {
-    bool aborted = true;
-    if (m_task) {
-        aborted = m_task->abort();
-    }
-    return aborted ? Task::abort() : false;
+    if (!isRunning() || m_cancelRequested)
+        return true;
+    const auto active = m_task;
+    if (!active || !active->isRunning())
+        return Task::abort();
+    if (!active->canAbort())
+        return false;
+    m_cancelRequested = true;
+    const bool accepted = active->abort();
+    if (!accepted)
+        m_cancelRequested = false;
+    return accepted;
 }
 
 void Flame::FileResolvingTask::executeTask()
 {
+    m_cancelRequested = false;
     if (m_manifest.files.isEmpty()) {  // no file to resolve so leave it empty and emit success immediately
         emitSucceeded();
         return;
@@ -63,14 +71,26 @@ void Flame::FileResolvingTask::executeTask()
 
     auto stepProgress2 = std::make_shared<TaskStepProgress>();
     connect(m_task.get(), &Task::succeeded, this, [this, response, stepProgress2]() {
+        if (!isRunning())
+            return;
+        if (m_cancelRequested) {
+            emitAborted();
+            return;
+        }
         stepProgress2->state = TaskStepState::Succeeded;
         stepProgress(*stepProgress2);
         netJobFinished(response);
     });
     connect(m_task.get(), &Task::failed, this, [this, stepProgress2](QString reason) {
+        if (!isRunning())
+            return;
         stepProgress2->state = TaskStepState::Failed;
         stepProgress(*stepProgress2);
         emitFailed(std::move(reason));
+    });
+    connect(m_task.get(), &Task::aborted, this, [this] {
+        if (isRunning())
+            emitAborted();
     });
     connect(m_task.get(), &Task::stepProgress, this, &FileResolvingTask::propagateStepProgress);
     connect(m_task.get(), &Task::progress, this, [this, stepProgress2](qint64 current, qint64 total) {
@@ -88,6 +108,8 @@ void Flame::FileResolvingTask::executeTask()
 
 void Flame::FileResolvingTask::netJobFinished(QByteArray* response)
 {
+    if (!isRunning())
+        return;
     setProgress(1, 3);
     // job to check modrinth for blocked projects
 
@@ -134,6 +156,12 @@ void Flame::FileResolvingTask::netJobFinished(QByteArray* response)
     (dynamic_cast<NetJob*>(m_task.get()))->setAskRetry(false);
     auto stepProgress2 = std::make_shared<TaskStepProgress>();
     connect(m_task.get(), &Task::succeeded, this, [this, modrinthResponse, stepProgress2]() {
+        if (!isRunning())
+            return;
+        if (m_cancelRequested) {
+            emitAborted();
+            return;
+        }
         stepProgress2->state = TaskStepState::Succeeded;
         stepProgress(*stepProgress2);
 
@@ -169,10 +197,20 @@ void Flame::FileResolvingTask::netJobFinished(QByteArray* response)
         }
         getFlameProjects();
     });
-    connect(m_task.get(), &Task::failed, this, [this, stepProgress2](const QString& /*reason*/) {
+    connect(m_task.get(), &Task::failed, this, [this, stepProgress2](const QString& reason) {
+        if (!isRunning())
+            return;
+        if (m_cancelRequested) {
+            emitFailed(reason);
+            return;
+        }
         stepProgress2->state = TaskStepState::Failed;
         stepProgress(*stepProgress2);
         getFlameProjects();
+    });
+    connect(m_task.get(), &Task::aborted, this, [this] {
+        if (isRunning())
+            emitAborted();
     });
     connect(m_task.get(), &Task::stepProgress, this, &FileResolvingTask::propagateStepProgress);
     connect(m_task.get(), &Task::progress, this, [this, stepProgress2](qint64 current, qint64 total) {
@@ -184,11 +222,14 @@ void Flame::FileResolvingTask::netJobFinished(QByteArray* response)
         stepProgress2->status = std::move(status);
         stepProgress(*stepProgress2);
     });
-    m_task->start();
+    if (isRunning())
+        m_task->start();
 }
 
 void Flame::FileResolvingTask::getFlameProjects()
 {
+    if (!isRunning())
+        return;
     setProgress(2, 3);
     QStringList addonIds;
     for (const auto& file : m_manifest.files) {
@@ -200,6 +241,12 @@ void Flame::FileResolvingTask::getFlameProjects()
 
     auto stepProgress2 = std::make_shared<TaskStepProgress>();
     connect(m_task.get(), &Task::succeeded, this, [this, response, stepProgress2] {
+        if (!isRunning())
+            return;
+        if (m_cancelRequested) {
+            emitAborted();
+            return;
+        }
         auto doc = Json::requireObject(*response).and_then([](const auto& v) { return Json::requireArray(v, "data"); });
         if (!doc) {
             qWarning() << "Error while parsing CurseForge projects response:" << doc.error();
@@ -251,9 +298,15 @@ void Flame::FileResolvingTask::getFlameProjects()
     });
 
     connect(m_task.get(), &Task::failed, this, [this, stepProgress2](QString reason) {
+        if (!isRunning())
+            return;
         stepProgress2->state = TaskStepState::Failed;
         stepProgress(*stepProgress2);
         emitFailed(std::move(reason));
+    });
+    connect(m_task.get(), &Task::aborted, this, [this] {
+        if (isRunning())
+            emitAborted();
     });
     connect(m_task.get(), &Task::stepProgress, this, &FileResolvingTask::propagateStepProgress);
     connect(m_task.get(), &Task::progress, this, [this, stepProgress2](qint64 current, qint64 total) {
@@ -266,5 +319,6 @@ void Flame::FileResolvingTask::getFlameProjects()
         stepProgress(*stepProgress2);
     });
 
-    m_task->start();
+    if (isRunning())
+        m_task->start();
 }

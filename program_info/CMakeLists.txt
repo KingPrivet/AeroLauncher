@@ -12,7 +12,7 @@ set(Launcher_CommonName "AeroLauncher")
 set(Launcher_DisplayName "Aero Launcher")
 set(Launcher_AppID "org.aerolauncher.AeroLauncher")
 set(Launcher_Domain "aerolauncher.org")
-set(Launcher_Git "https://github.com/PrismLauncher/PrismLauncher")
+set(Launcher_Git "https://github.com/KingPrivet/AeroLauncher")
 
 set(Launcher_Name "${Launcher_CommonName}" PARENT_SCOPE)
 set(Launcher_DisplayName "${Launcher_DisplayName}" PARENT_SCOPE)
@@ -34,7 +34,11 @@ set(Launcher_MIMEInfo "program_info/${Launcher_AppID}.xml" PARENT_SCOPE)
 set(Launcher_MetaInfo "program_info/${Launcher_AppID}.metainfo.xml" PARENT_SCOPE)
 set(Launcher_PNG_256 "program_info/${Launcher_AppID}_256.png" PARENT_SCOPE)
 set(Launcher_SVG "program_info/${Launcher_SVGFileName}" PARENT_SCOPE)
-set(Launcher_Branding_ICNS "program_info/${Launcher_APP_BINARY_NAME}.icns" PARENT_SCOPE)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${Launcher_APP_BINARY_NAME}.icns")
+    set(Launcher_Branding_ICNS "program_info/${Launcher_APP_BINARY_NAME}.icns" PARENT_SCOPE)
+else()
+    set(Launcher_Branding_ICNS "program_info/prismlauncher.icns" PARENT_SCOPE)
+endif()
 set(Launcher_Branding_MAC_ICON "program_info/${Launcher_CommonName}.icon" PARENT_SCOPE)
 set(Launcher_Branding_ICO "program_info/${Launcher_APP_BINARY_NAME}.ico")
 set(Launcher_Branding_ICO "${Launcher_Branding_ICO}" PARENT_SCOPE)
@@ -65,33 +69,8 @@ configure_file(aero_radio_dot.svg aero_radio_dot.svg COPYONLY)
 configure_file(aero_arrow_down.svg aero_arrow_down.svg COPYONLY)
 configure_file(aero_arrow_up.svg aero_arrow_up.svg COPYONLY)
 configure_file(aero_arrow_right.svg aero_arrow_right.svg COPYONLY)
-configure_file(aero_nsis_welcome.bmp aero_nsis_welcome.bmp COPYONLY)
-configure_file(aero_nsis_header.bmp aero_nsis_header.bmp COPYONLY)
 configure_file(${Launcher_AppID}.mime.xml ${Launcher_AppID}.xml COPYONLY)
 
-if(MSVC)
-    set(Launcher_MSVC_Redist_NSIS_Section [=[
-!ifdef haveNScurl
-Section "Visual Studio Runtime"
-    Var /GLOBAL vc_redist_exe
-    ${If} ${IsNativeARM64}
-        StrCpy $vc_redist_exe "vc_redist.arm64.exe"
-    ${Else}
-        StrCpy $vc_redist_exe "vc_redist.x64.exe"
-    ${EndIf}
-    DetailPrint 'Downloading Microsoft Visual C++ Redistributable...'
-    NScurl::http GET "https://aka.ms/vs/17/release/$vc_redist_exe" "$INSTDIR\vc_redist\$vc_redist_exe" /INSIST /CANCEL /Zone.Identifier /END
-    Pop $0
-    ${If} $0 == "OK"
-        DetailPrint "Download successful"
-        ExecWait "$INSTDIR\vc_redist\$vc_redist_exe /install /passive /norestart"
-    ${Else}
-        DetailPrint "Download failed with error $0"
-    ${EndIf}
-SectionEnd
-!endif
-]=])
-endif()
 
 configure_file(win_install.nsi.in win_install.nsi @ONLY)
 

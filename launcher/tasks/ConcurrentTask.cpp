@@ -58,42 +58,62 @@ auto ConcurrentTask::getStepProgress() const -> TaskStepProgressList
 
 void ConcurrentTask::addTask(Task::Ptr task)
 {
-    m_queue.append(task);
+    if (!isRunning() || !m_abortRequested)
+        m_queue.append(task);
+}
+
+void ConcurrentTask::start()
+{
+    if (!isRunning()) {
+        ++m_runGeneration;
+        m_abortRequested = false;
+        m_abortFailed = false;
+    }
+    Task::start();
+}
+
+void ConcurrentTask::queueNextSubTask()
+{
+    const auto generation = m_runGeneration;
+    QMetaObject::invokeMethod(this, [this, generation] {
+        if (isRunning() && generation == m_runGeneration)
+            executeNextSubTask();
+    }, Qt::QueuedConnection);
 }
 
 void ConcurrentTask::executeTask()
 {
+    if (!isRunning())
+        return;
     for (auto i = 0; i < m_total_max_size; i++)
-        QMetaObject::invokeMethod(this, &ConcurrentTask::executeNextSubTask, Qt::QueuedConnection);
+        queueNextSubTask();
 }
 
 bool ConcurrentTask::abort()
 {
-    m_queue.clear();
-
-    if (m_doing.isEmpty()) {
-        // Don't call emitAborted() here, we want to bypass the 'is the task running' check
-        emit aborted();
-        emit finished();
-
+    if (!isRunning() || m_abortRequested)
         return true;
+    const auto active = m_doing.values();
+    for (const auto& task : active) {
+        if (task->isRunning() && !task->canAbort())
+            return false;
     }
 
-    bool suceedeed = true;
-
-    QMutableHashIterator<Task*, Task::Ptr> doing_iter(m_doing);
-    while (doing_iter.hasNext()) {
-        auto task = doing_iter.next();
-        disconnect(task->get(), &Task::aborted, this, 0);
-        suceedeed &= (task.value())->abort();
+    m_abortRequested = true;
+    m_queue.clear();
+    for (const auto& task : active) {
+        if (!m_doing.contains(task.get()))
+            continue;
+        if (!task->isRunning())
+            subTaskFinished(task, TaskStepState::Failed);
+        else if (!task->abort())
+            m_abortFailed = true;
     }
 
-    if (suceedeed)
-        emitAborted();
-    else
-        emitFailed(tr("Failed to abort all running tasks."));
-
-    return suceedeed;
+    // Wait until asynchronous subtasks finish writing before publishing cancellation.
+    if (m_doing.isEmpty())
+        executeNextSubTask();
+    return true;
 }
 
 void ConcurrentTask::clear()
@@ -102,6 +122,7 @@ void ConcurrentTask::clear()
 
     m_done.clear();
     m_failed.clear();
+    m_succeeded.clear();
     m_queue.clear();
     m_task_progress.clear();
 
@@ -111,6 +132,15 @@ void ConcurrentTask::clear()
 void ConcurrentTask::executeNextSubTask()
 {
     if (!isRunning()) {
+        return;
+    }
+    if (m_abortRequested) {
+        if (m_doing.isEmpty()) {
+            if (m_abortFailed)
+                Task::emitFailed(tr("Failed to abort all running tasks."));
+            else
+                emitAborted();
+        }
         return;
     }
     if (m_doing.count() >= m_total_max_size) {
@@ -150,29 +180,60 @@ void ConcurrentTask::executeNextSubTask()
 
 void ConcurrentTask::startSubTask(Task::Ptr next)
 {
-    connect(next.get(), &Task::succeeded, this, [this, next]() { subTaskSucceeded(next); });
-    connect(next.get(), &Task::failed, this, [this, next](QString msg) { subTaskFailed(next, msg); });
-    // this should never happen but if it does, it's better to fail the task than get stuck
-    connect(next.get(), &Task::aborted, this, [this, next] { subTaskFailed(next, "Aborted"); });
-
-    connect(next.get(), &Task::status, this, [this, next](QString msg) { subTaskStatus(next, msg); });
-    connect(next.get(), &Task::details, this, [this, next](QString msg) { subTaskDetails(next, msg); });
-    connect(next.get(), &Task::stepProgress, this, &ConcurrentTask::stepProgress);
-
-    connect(next.get(), &Task::progress, this, [this, next](qint64 current, qint64 total) { subTaskProgress(next, current, total); });
-
     m_doing.insert(next.get(), next);
 
-    auto task_progress = std::make_shared<TaskStepProgress>(next->getUid());
+    const auto task_progress = std::make_shared<TaskStepProgress>(next->getUid());
     m_task_progress.insert(next->getUid(), task_progress);
+    const auto generation = m_runGeneration;
+    const auto isCurrentAttempt = [this, next, generation, task_progress] {
+        return generation == m_runGeneration && m_task_progress.value(next->getUid()) == task_progress;
+    };
+
+    // Queued deliveries from an old attempt can outlive disconnect(). Ignore
+    // them even when the same Task object is subsequently reused for a retry.
+    connect(next.get(), &Task::succeeded, this, [this, next, isCurrentAttempt] {
+        if (isCurrentAttempt())
+            subTaskSucceeded(next);
+    });
+    connect(next.get(), &Task::failed, this, [this, next, isCurrentAttempt](QString msg) {
+        if (isCurrentAttempt())
+            subTaskFailed(next, msg);
+    });
+    connect(next.get(), &Task::aborted, this, [this, next, isCurrentAttempt] {
+        if (isCurrentAttempt())
+            subTaskFailed(next, "Aborted");
+    });
+    connect(next.get(), &Task::status, this, [this, next, isCurrentAttempt](QString msg) {
+        if (isCurrentAttempt())
+            subTaskStatus(next, msg);
+    });
+    connect(next.get(), &Task::details, this, [this, next, isCurrentAttempt](QString msg) {
+        if (isCurrentAttempt())
+            subTaskDetails(next, msg);
+    });
+    connect(next.get(), &Task::stepProgress, this, [this, isCurrentAttempt](const TaskStepProgress& progress) {
+        if (isCurrentAttempt())
+            emit stepProgress(progress);
+    });
+    connect(next.get(), &Task::progress, this, [this, next, isCurrentAttempt](qint64 current, qint64 total) {
+        if (isCurrentAttempt())
+            subTaskProgress(next, current, total);
+    });
 
     updateState();
 
-    QMetaObject::invokeMethod(next.get(), &Task::start, Qt::QueuedConnection);
+    QMetaObject::invokeMethod(this, [this, next, isCurrentAttempt] {
+        if (isRunning() && !m_abortRequested && isCurrentAttempt())
+            next->start();
+    }, Qt::QueuedConnection);
 }
 
 void ConcurrentTask::subTaskFinished(Task::Ptr task, TaskStepState state)
 {
+    if (!m_doing.contains(task.get()))
+        return;
+    if (m_abortRequested)
+        state = TaskStepState::Failed;
     m_done.insert(task.get(), task);
     (state == TaskStepState::Succeeded ? m_succeeded : m_failed).insert(task.get(), task);
 
@@ -184,9 +245,11 @@ void ConcurrentTask::subTaskFinished(Task::Ptr task, TaskStepState state)
 
     disconnect(task.get(), 0, this, 0);
 
+    if (!isRunning())
+        return;
     emit stepProgress(task_progress);
     updateState();
-    QMetaObject::invokeMethod(this, &ConcurrentTask::executeNextSubTask, Qt::QueuedConnection);
+    queueNextSubTask();
 }
 
 void ConcurrentTask::subTaskSucceeded(Task::Ptr task)
@@ -202,6 +265,8 @@ void ConcurrentTask::subTaskFailed(Task::Ptr task, [[maybe_unused]] const QStrin
 void ConcurrentTask::subTaskStatus(Task::Ptr task, const QString& msg)
 {
     auto task_progress = m_task_progress.value(task->getUid());
+    if (!isRunning() || !task_progress)
+        return;
     task_progress->status = msg;
     task_progress->state = TaskStepState::Running;
 
@@ -215,6 +280,8 @@ void ConcurrentTask::subTaskStatus(Task::Ptr task, const QString& msg)
 void ConcurrentTask::subTaskDetails(Task::Ptr task, const QString& msg)
 {
     auto task_progress = m_task_progress.value(task->getUid());
+    if (!isRunning() || !task_progress)
+        return;
     task_progress->details = msg;
     task_progress->state = TaskStepState::Running;
 
@@ -228,6 +295,8 @@ void ConcurrentTask::subTaskDetails(Task::Ptr task, const QString& msg)
 void ConcurrentTask::subTaskProgress(Task::Ptr task, qint64 current, qint64 total)
 {
     auto task_progress = m_task_progress.value(task->getUid());
+    if (!isRunning() || !task_progress)
+        return;
 
     task_progress->update(current, total);
 

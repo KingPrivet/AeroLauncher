@@ -44,6 +44,7 @@
 #include <QStack>
 #include <cstdint>
 
+#include "Result.h"
 #include "minecraft/MinecraftInstance.h"
 
 class QFileSystemWatcher;
@@ -142,7 +143,7 @@ class InstanceList : public QAbstractListModel {
      * should_override is used when another similar instance already exists, and we want to override it
      * - for instance, when updating it.
      */
-    bool commitStagedInstance(const QString& keyPath, const InstanceTask& instanceTask, QString groupName);
+    Result<> commitStagedInstance(const QString& keyPath, const InstanceTask& instanceTask, QString groupName);
 
     int64_t getTotalPlayTime();
 

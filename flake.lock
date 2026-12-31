@@ -3,16 +3,17 @@
     "libnbtplusplus": {
       "flake": false,
       "locked": {
-        "lastModified": 1772016279,
-        "narHash": "sha256-7itkptyjoRcXfGLwg1/jxajetZ3a4mDc66+w4X6yW8s=",
+        "lastModified": 1772016028,
+        "narHash": "sha256-6/8clF2yNhfonV16cfIkxVIzuB9i9ThxoLMxAo/fDuY=",
         "owner": "PrismLauncher",
         "repo": "libnbtplusplus",
-        "rev": "687e43031df0dc641984b4256bcca50d5b3f7de3",
+        "rev": "3538933614059f0f44388a2b16f3db25ce42285b",
         "type": "github"
       },
       "original": {
         "owner": "PrismLauncher",
         "repo": "libnbtplusplus",
+        "rev": "3538933614059f0f44388a2b16f3db25ce42285b",
         "type": "github"
       }
     },

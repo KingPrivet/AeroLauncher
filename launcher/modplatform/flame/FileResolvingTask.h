@@ -44,5 +44,6 @@ class FileResolvingTask : public Task {
    private: /* data */
     Flame::Manifest m_manifest;
     Task::Ptr m_task;
+    bool m_cancelRequested = false;
 };
 }  // namespace Flame

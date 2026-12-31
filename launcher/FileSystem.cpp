@@ -47,13 +47,16 @@
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
+#include <QSet>
 #include <QStandardPaths>
+#include <QTemporaryDir>
 #include <QStorageInfo>
 #include <QTextStream>
 #include <QUrl>
 #include <QtNetwork>
 #include <algorithm>
 #include <system_error>
+#include <vector>
 
 #include "DesktopServices.h"
 #include "PSaveFile.h"
@@ -428,6 +431,7 @@ bool copy::operator()(const QString& offset, bool dryRun)
         }
 
         auto dstPath = PathCombine(dst, relativeDstPath);
+        err.clear();
         if (!dryRun) {
             auto srcStdPath = StringUtils::toStdString(srcPath);
 #ifdef Q_OS_WIN32
@@ -512,7 +516,7 @@ bool copy::operator()(const QString& offset, bool dryRun)
     }
 #endif
 
-    return err.value() == 0 && !thereWereErrors;
+    return m_failedPaths.isEmpty() && !thereWereErrors;
 }
 
 /// qDebug print support for the LinkPair struct
@@ -829,6 +833,216 @@ bool move(const QString& source, const QString& dest)
         return false;
     }
     return true;
+}
+
+
+Result<> replacePreparedDirectory(const QString& prepared, const QString& destination)
+{
+    const QFileInfo sourceInfo(prepared);
+    const QFileInfo destinationInfo(destination);
+    if (!sourceInfo.isDir() || sourceInfo.isSymLink() || destinationInfo.isSymLink() ||
+        (destinationInfo.exists() && !destinationInfo.isDir()) ||
+        sourceInfo.absoluteFilePath() == destinationInfo.absoluteFilePath())
+        return std::unexpected(QStringLiteral("Cannot replace directory: %1").arg(destination));
+
+    QTemporaryDir backup(PathCombine(destinationInfo.absolutePath(), QStringLiteral(".aero-backup-XXXXXX")));
+    if (!backup.isValid())
+        return std::unexpected(backup.errorString());
+
+    const fs::path from(StringUtils::toStdString(sourceInfo.absoluteFilePath()));
+    const fs::path to(StringUtils::toStdString(destinationInfo.absoluteFilePath()));
+    const auto previous = fs::path(StringUtils::toStdString(backup.path())) / "previous";
+    std::error_code error;
+    const bool hadPrevious = destinationInfo.exists();
+    if (hadPrevious) {
+        fs::rename(to, previous, error);
+        if (error)
+            return std::unexpected(QString::fromStdString(error.message()));
+    }
+
+    fs::rename(from, to, error);
+    if (!error)
+        return {};
+    if (hadPrevious) {
+        std::error_code rollbackError;
+        fs::rename(previous, to, rollbackError);
+        if (rollbackError) {
+            backup.setAutoRemove(false);
+            return std::unexpected(QStringLiteral("%1. The previous installation is preserved in %2: %3").arg(
+                QString::fromStdString(error.message()), backup.path(), QString::fromStdString(rollbackError.message())));
+        }
+    }
+    return std::unexpected(QString::fromStdString(error.message()));
+}
+
+Result<> applyStagedUpdate(const QString& prepared, const QString& destination, const QStringList& removePaths, bool keepExistingWorlds)
+{
+    const QFileInfo targetInfo(destination);
+    if (!QFileInfo(prepared).isDir() || !targetInfo.isDir() || targetInfo.isSymLink())
+        return std::unexpected(QStringLiteral("The staged or installed instance does not exist."));
+    QTemporaryDir backup(PathCombine(targetInfo.absolutePath(), QStringLiteral(".aero-update-XXXXXX")));
+    if (!backup.isValid())
+        return std::unexpected(backup.errorString());
+    const fs::path live(StringUtils::toStdString(targetInfo.absoluteFilePath()));
+    const fs::path staged(StringUtils::toStdString(QFileInfo(prepared).absoluteFilePath()));
+    const fs::path journal(StringUtils::toStdString(backup.path()));
+    struct Change {
+        fs::path target;
+        fs::path previous;
+        bool installed = false;
+    };
+    std::vector<Change> changes;
+    const auto status = [](const fs::path& path, std::error_code& error) {
+        auto value = fs::symlink_status(path, error);
+        if (error == std::errc::no_such_file_or_directory)
+            error.clear();
+        return value;
+    };
+    const auto relativeValid = [](const fs::path& relative) {
+        return !relative.empty() && relative != "." && !relative.is_absolute() && !relative.has_root_name() &&
+               std::ranges::none_of(relative, [](const fs::path& component) { return component == ".."; });
+    };
+    const auto asText = [](const fs::path& path) {
+        return QDir::fromNativeSeparators(StringUtils::fromStdString(path.native()));
+    };
+    const auto equivalent = [](const fs::path& a, const fs::path& b) {
+        std::error_code ec;
+        return fs::equivalent(a, b, ec) && !ec;
+    };
+    const auto savesRootFor = [&](const fs::path& relative) -> fs::path {
+        auto it = relative.begin();
+        if (it == relative.end())
+            return {};
+        fs::path root = *it++;
+        if (it == relative.end())
+            return {};
+        root /= *it;
+        for (const auto& saves : { fs::path("minecraft/saves"), fs::path(".minecraft/saves") }) {
+            if (root == saves || equivalent(live / root, live / saves))
+                return root;
+        }
+        return {};
+    };
+    const auto isWorldPath = [&savesRootFor](const fs::path& relative) { return !savesRootFor(relative).empty(); };
+    std::vector<fs::path> existingWorlds;
+    if (keepExistingWorlds) {
+        for (const auto& saves : { QStringLiteral("minecraft/saves"), QStringLiteral(".minecraft/saves") }) {
+            const QDir liveSaves(PathCombine(targetInfo.absoluteFilePath(), saves));
+            // Do not mix regions or other newly supplied files into existing worlds.
+            for (const auto& world : liveSaves.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System))
+                existingWorlds.emplace_back(StringUtils::toStdString(world.absoluteFilePath()));
+        }
+    }
+    const auto isExistingWorld = [&](const fs::path& relative) {
+        const auto savesRoot = savesRootFor(relative);
+        if (savesRoot.empty())
+            return false;
+        const auto worldRelative = relative.lexically_relative(savesRoot);
+        if (worldRelative.empty() || worldRelative == ".")
+            return false;
+        const auto candidate = live / savesRoot / *worldRelative.begin();
+        // Compare using the actual filesystem, not a global case conversion;
+        // World and world are distinct on a case-sensitive disk.
+        return std::ranges::any_of(existingWorlds, [&](const fs::path& world) {
+            return candidate == world || equivalent(candidate, world);
+        });
+    };
+    const auto errorAt = [&asText](const fs::path& path, const std::error_code& error) {
+        return QStringLiteral("%1: %2").arg(asText(path), QString::fromStdString(error.message()));
+    };
+    const auto rollback = [&](QString message) -> Result<> {
+        for (auto item = changes.rbegin(); item != changes.rend(); ++item) {
+            std::error_code error;
+            if (item->installed)
+                fs::remove(item->target, error);
+            if (!error && !item->previous.empty())
+                fs::rename(item->previous, item->target, error);
+            if (error) {
+                backup.setAutoRemove(false);
+                message += QStringLiteral("\nCould not restore %1. The backup is in %2.").arg(asText(item->target), backup.path());
+            }
+        }
+        return std::unexpected(std::move(message));
+    };
+    const auto plainParents = [&](const fs::path& relative, std::error_code& error) {
+        auto parent = live;
+        for (const auto& component : relative.parent_path()) {
+            parent /= component;
+            const auto info = status(parent, error);
+            if (error || (fs::exists(info) && !fs::is_directory(info)))
+                return false;
+        }
+        return true;
+    };
+    const auto savePrevious = [&](const fs::path& path, std::error_code& error) {
+        const auto previous = journal / std::to_string(changes.size());
+        fs::rename(path, previous, error);
+        if (!error)
+            changes.push_back({ path, previous });
+    };
+    std::error_code error;
+    for (const auto& item : removePaths) {
+        const auto relative = fs::path(StringUtils::toStdString(QDir::cleanPath(item))).lexically_relative(live);
+        const auto path = live / relative;
+        if (!relativeValid(relative))
+            return rollback(QStringLiteral("Cannot remove %1 from the installed instance.").arg(item));
+        if (keepExistingWorlds && isWorldPath(relative))
+            continue;
+        if (!plainParents(relative, error))
+            return rollback(QStringLiteral("Cannot remove %1 from the installed instance.").arg(item));
+        const auto info = status(path, error);
+        if (error || fs::is_directory(info))
+            return rollback(QStringLiteral("Cannot remove %1 from the installed instance.").arg(item));
+        if (fs::exists(info)) {
+            savePrevious(path, error);
+            if (error)
+                return rollback(errorAt(path, error));
+        }
+    }
+    fs::recursive_directory_iterator entry(staged, error), end;
+    for (; !error && entry != end; entry.increment(error)) {
+        const auto relative = entry->path().lexically_relative(staged);
+        const auto path = live / relative;
+        if (keepExistingWorlds && isExistingWorld(relative)) {
+            entry.disable_recursion_pending();
+            continue;
+        }
+        if (!relativeValid(relative) || !plainParents(relative, error))
+            return rollback(QStringLiteral("Cannot prepare the destination for %1.").arg(asText(path)));
+        const auto sourceInfo = entry->symlink_status(error);
+        if (error)
+            return rollback(errorAt(entry->path(), error));
+        const auto previousInfo = status(path, error);
+        if (error)
+            return rollback(errorAt(path, error));
+        if (fs::is_directory(sourceInfo)) {
+            if (!fs::exists(previousInfo)) {
+                if (!fs::create_directory(path, error))
+                    return rollback(errorAt(path, error));
+                changes.push_back({ path, {}, true });
+            } else if (!fs::is_directory(previousInfo)) {
+                return rollback(QStringLiteral("Not a directory: %1").arg(asText(path)));
+            }
+            continue;
+        }
+        if (!fs::is_regular_file(sourceInfo) || fs::is_directory(previousInfo))
+            return rollback(QStringLiteral("Expected a regular file: %1").arg(asText(path)));
+        if (fs::exists(previousInfo)) {
+            if (keepExistingWorlds && isWorldPath(relative))
+                continue;
+            savePrevious(path, error);
+            if (error)
+                return rollback(errorAt(path, error));
+            changes.back().installed = true;
+        } else {
+            changes.push_back({ path, {}, true });
+        }
+        if (!fs::copy_file(entry->path(), path, error))
+            return rollback(errorAt(path, error));
+    }
+    if (error)
+        return rollback(errorAt(staged, error));
+    return {};
 }
 
 bool deletePath(QString path)
@@ -1432,6 +1646,7 @@ bool clone::operator()(const QString& offset, bool dryRun)
         }
 
         auto dstPath = PathCombine(dst, relativeDstPath);
+        err.clear();
         if (!dryRun) {
             ensureFilePathExists(dstPath);
             clone_file(srcPath, dstPath, err);
@@ -1466,7 +1681,7 @@ bool clone::operator()(const QString& offset, bool dryRun)
         cloneFile(src, "");
     }
 
-    return err.value() == 0;
+    return m_failedClones.isEmpty();
 }
 
 /**

@@ -16,13 +16,13 @@ class InstanceCopyTask : public InstanceTask {
     Q_OBJECT
    public:
     explicit InstanceCopyTask(BaseInstance* origInstance, const InstanceCopyPrefs& prefs);
+    ~InstanceCopyTask() override;
 
    protected:
     //! Entry point for tasks.
     virtual void executeTask() override;
     bool abort() override;
     void copyFinished();
-    void copyAborted();
 
    private:
     /* data */
@@ -36,4 +36,5 @@ class InstanceCopyTask : public InstanceTask {
     bool m_copySaves = false;
     bool m_linkRecursively = false;
     bool m_useClone = false;
+    bool m_cancelRequested = false;
 };

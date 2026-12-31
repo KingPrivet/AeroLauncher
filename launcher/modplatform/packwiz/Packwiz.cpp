@@ -142,40 +142,22 @@ auto V1::createModFormat([[maybe_unused]] const QDir& indexDir, ModPlatform::Ind
     return mod;
 }
 
-void V1::updateModIndex(const QDir& indexDir, Mod& mod)
+QString V1::modIndexFileName(const QDir& indexDir, const QString& slug)
 {
-    if (!mod.isValid()) {
-        qCritical() << QString("Tried to update metadata of an invalid mod!");
-        return;
-    }
+    return getRealIndexName(indexDir, indexFileName(slug));
+}
 
-    // Ensure the corresponding mod's info exists, and create it if not
-
-    auto normalizedFname = indexFileName(mod.slug);
-    auto realFname = getRealIndexName(indexDir, normalizedFname);
-
-    QFile indexFile(indexDir.absoluteFilePath(realFname));
-
-    if (realFname != normalizedFname) {
-        indexFile.rename(normalizedFname);
-    }
-
-    // There's already data on there!
-    // TODO: We should do more stuff here, as the user is likely trying to
-    // override a file. In this case, check versions and ask the user what
-    // they want to do!
-    if (indexFile.exists()) {
-        indexFile.remove();
-    } else {
-        FS::ensureFilePathExists(indexFile.fileName());
-    }
+Result<> V1::updateModIndex(const QDir& indexDir, Mod& mod)
+{
+    if (!mod.isValid())
+        return std::unexpected(QStringLiteral("Invalid resource metadata."));
+    const auto indexPath = indexDir.absoluteFilePath(modIndexFileName(indexDir, mod.slug));
 
     toml::table update;
     switch (mod.provider) {
         case (ModPlatform::ResourceProvider::FLAME):
             if (mod.fileId.toInt() == 0 || mod.projectId.toInt() == 0) {
-                qCritical() << QString("Did not write file %1 because missing information!").arg(normalizedFname);
-                return;
+                return std::unexpected(QStringLiteral("Missing CurseForge metadata for %1.").arg(mod.slug));
             }
             update = toml::table{
                 { "file-id", mod.fileId.toInt() },
@@ -184,8 +166,7 @@ void V1::updateModIndex(const QDir& indexDir, Mod& mod)
             break;
         case (ModPlatform::ResourceProvider::MODRINTH):
             if (mod.modId().toString().isEmpty() || mod.version().toString().isEmpty()) {
-                qCritical() << QString("Did not write file %1 because missing information!").arg(normalizedFname);
-                return;
+                return std::unexpected(QStringLiteral("Missing Modrinth metadata for %1.").arg(mod.slug));
             }
             update = toml::table{
                 { "mod-id", mod.modId().toString().toStdString() },
@@ -207,11 +188,6 @@ void V1::updateModIndex(const QDir& indexDir, Mod& mod)
         mcVersions.push_back(version.toStdString());
     }
 
-    if (!indexFile.open(QIODevice::ReadWrite)) {
-        qCritical() << "Could not open file" << normalizedFname << "error:" << indexFile.errorString();
-        return;
-    }
-
     toml::array deps;
     for (const auto& dep : mod.dependencies) {
         auto tbl = toml::table{ { "addonId", dep.addonId.toString().toStdString() }, { "type", dep.type.toString().toStdString() } };
@@ -222,7 +198,7 @@ void V1::updateModIndex(const QDir& indexDir, Mod& mod)
     }
 
     // Put TOML data into the file
-    QTextStream inStream(&indexFile);
+    QByteArray contents;
     {
         auto tbl = toml::table{ { "name", mod.name.toStdString() },
                                 { "filename", mod.filename.toStdString() },
@@ -243,11 +219,12 @@ void V1::updateModIndex(const QDir& indexDir, Mod& mod)
                                 { "update", toml::table{ { ModPlatform::ProviderCapabilities::name(mod.provider), update } } } };
         std::stringstream ss;
         ss << tbl;
-        inStream << QString::fromStdString(ss.str());
+        contents = QByteArray::fromStdString(ss.str());
     }
 
-    indexFile.flush();
-    indexFile.close();
+    if (!FS::ensureFilePathExists(indexPath))
+        return std::unexpected(QStringLiteral("Cannot create the index directory for %1.").arg(indexPath));
+    return FS::write(indexPath, contents);
 }
 
 void V1::deleteModIndex(const QDir& indexDir, QString& modSlug)

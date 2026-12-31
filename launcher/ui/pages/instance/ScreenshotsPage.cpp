@@ -39,10 +39,13 @@
 #include "BuildConfig.h"
 #include "ui_ScreenshotsPage.h"
 
+#include <QCache>
 #include <QClipboard>
 #include <QEvent>
 #include <QFileIconProvider>
 #include <QFileSystemModel>
+#include <QHash>
+#include <QImageReader>
 #include <QKeyEvent>
 #include <QLineEdit>
 #include <QMenu>
@@ -68,7 +71,6 @@
 
 #include <DesktopServices.h>
 #include <FileSystem.h>
-#include "RWStorage.h"
 
 // HACK(@getchoo): Required so MSVC doesn't try to steal our precious variable names
 #if defined(Q_OS_WIN) && defined(small)
@@ -97,73 +99,46 @@ class ScreenshotsFSModel : public QFileSystemModel {
     }
 };
 
-using SharedIconCache = RWStorage<QString, QIcon>;
-using SharedIconCachePtr = std::shared_ptr<SharedIconCache>;
-
 class ThumbnailingResult : public QObject {
     Q_OBJECT
-   public slots:
-    void emitResultsReady(const QString& path) { emit resultsReady(path); }
-    void emitResultsFailed(const QString& path) { emit resultsFailed(path); }
    signals:
-    void resultsReady(const QString& path);
-    void resultsFailed(const QString& path);
+    void resultsReady(const QString& path, quint64 request, const QImage& image);
 };
 
 class ThumbnailRunnable : public QRunnable {
    public:
-    ThumbnailRunnable(QString path, SharedIconCachePtr cache) : m_path(std::move(path)), m_cache(std::move(cache)) {}
+    ThumbnailRunnable(QString path, quint64 request) : m_path(std::move(path)), m_request(request) {}
     void run() override
     {
-        const QFileInfo info(m_path);
-        if (info.isDir()) {
-            return;
-        }
-        if (info.suffix().compare("png", Qt::CaseInsensitive) != 0) {
-            return;
-        }
-        if (!m_cache->stale(m_path)) {
-            return;
-        }
-        const QImage image(m_path);
+        QImageReader reader(m_path);
+        auto sourceSize = reader.size();
+        if (sourceSize.isValid())
+            reader.setScaledSize(sourceSize.scaled(256, 256, Qt::KeepAspectRatio));
+        const auto image = reader.read();
         if (image.isNull()) {
-            m_resultEmitter.emitResultsFailed(m_path);
-            qDebug() << "Error loading screenshot (perhaps too large?):" + m_path;
+            emit m_resultEmitter.resultsReady(m_path, m_request, {});
             return;
         }
-        QImage small;
-        if (image.width() > image.height()) {
-            small = image.scaledToWidth(512).scaledToWidth(256, Qt::SmoothTransformation);
-        } else {
-            small = image.scaledToHeight(512).scaledToHeight(256, Qt::SmoothTransformation);
-        }
+        const auto small = image.scaled(256, 256, Qt::KeepAspectRatio, Qt::SmoothTransformation);
         const QPoint offset((256 - small.width()) / 2, (256 - small.height()) / 2);
         QImage square(QSize(256, 256), QImage::Format_ARGB32);
         square.fill(Qt::transparent);
-
         QPainter painter(&square);
         painter.drawImage(offset, small);
         painter.end();
-
-        const QIcon icon(QPixmap::fromImage(square));
-        m_cache->add(m_path, icon);
-        m_resultEmitter.emitResultsReady(m_path);
+        emit m_resultEmitter.resultsReady(m_path, m_request, square);
     }
     QString m_path;
-    SharedIconCachePtr m_cache;
+    quint64 m_request;
     ThumbnailingResult m_resultEmitter;
 };
 
-// this is about as elegant and well written as a bag of bricks with scribbles done by insane
-// asylum patients.
 class FilterModel : public QIdentityProxyModel {
     Q_OBJECT
    public:
     explicit FilterModel(QObject* parent = nullptr) : QIdentityProxyModel(parent)
     {
         m_thumbnailingPool.setMaxThreadCount(4);
-        m_thumbnailCache = std::make_shared<SharedIconCache>();
-        m_thumbnailCache->add("placeholder", QIcon::fromTheme("screenshot-placeholder"));
         connect(&watcher, &QFileSystemWatcher::fileChanged, this, &FilterModel::fileChanged);
     }
     ~FilterModel() override
@@ -187,17 +162,10 @@ class FilterModel : public QIdentityProxyModel {
         if (role == Qt::DecorationRole) {
             const QVariant result = model->data(mapToSource(proxyIndex), QFileSystemModel::FilePathRole);
             const QString filePath = result.toString();
-            if (!watched.contains(filePath)) {
-                const_cast<QFileSystemWatcher&>(watcher).addPath(filePath);
-                const_cast<QSet<QString>&>(watched).insert(filePath);
-            }
-            if (QIcon temp; m_thumbnailCache->get(filePath, temp)) {
-                return temp;
-            }
-            if (!m_failed.contains(filePath)) {
-                const_cast<FilterModel*>(this)->thumbnailImage(filePath);
-            }
-            return (m_thumbnailCache->get("placeholder"));
+            if (const auto* icon = m_thumbnailCache.object(filePath))
+                return icon->isNull() ? QIcon::fromTheme("screenshot-placeholder") : *icon;
+            const_cast<FilterModel*>(this)->thumbnailImage(filePath);
+            return QIcon::fromTheme("screenshot-placeholder");
         }
         return model->data(mapToSource(proxyIndex), role);
     }
@@ -220,32 +188,55 @@ class FilterModel : public QIdentityProxyModel {
     }
 
    private:
-    void thumbnailImage(QString path)
+    void thumbnailImage(const QString& path)
     {
-        auto* runnable = new ThumbnailRunnable(std::move(path), m_thumbnailCache);
-        connect(&runnable->m_resultEmitter, &ThumbnailingResult::resultsReady, this, &FilterModel::thumbnailReady);
-        connect(&runnable->m_resultEmitter, &ThumbnailingResult::resultsFailed, this, &FilterModel::thumbnailFailed);
+        if (m_pending.contains(path) || m_pending.size() >= 16)
+            return;
+        const QFileInfo info(path);
+        if (!info.isFile() || info.suffix().compare("png", Qt::CaseInsensitive) != 0)
+            return;
+        if (!m_watched.contains(path)) {
+            if (m_watched.size() >= MAX_THUMBNAILS) {
+                const auto removed = m_watched.takeFirst();
+                watcher.removePath(removed);
+                m_thumbnailCache.remove(removed);
+            }
+            if (watcher.addPath(path))
+                m_watched.append(path);
+        }
+        const auto request = ++m_lastRequest;
+        m_pending.insert(path, request);
+        auto* runnable = new ThumbnailRunnable(path, request);
+        connect(&runnable->m_resultEmitter, &ThumbnailingResult::resultsReady, this, &FilterModel::thumbnailReady, Qt::QueuedConnection);
         m_thumbnailingPool.start(runnable);
     }
    private slots:
-    void thumbnailReady(const QString& /*path*/) { emit layoutChanged(); }
-    void thumbnailFailed(const QString& path) { m_failed.insert(path); }
+    void thumbnailReady(const QString& path, quint64 request, const QImage& image)
+    {
+        if (m_pending.value(path) != request)
+            return;
+        m_pending.remove(path);
+        if (QFileInfo::exists(path))
+            m_thumbnailCache.insert(path, new QIcon(image.isNull() ? QIcon() : QIcon(QPixmap::fromImage(image))));
+        emit layoutChanged();
+    }
+
     void fileChanged(const QString& filepath)
     {
-        m_thumbnailCache->setStale(filepath);
-        // reinsert the path...
+        m_pending.remove(filepath);
+        m_thumbnailCache.remove(filepath);
+        m_watched.removeAll(filepath);
         watcher.removePath(filepath);
-        if (QFile::exists(filepath)) {
-            watcher.addPath(filepath);
-            thumbnailImage(filepath);
-        }
+        emit layoutChanged();
     }
 
    private:
-    SharedIconCachePtr m_thumbnailCache;
+    static constexpr int MAX_THUMBNAILS = 128;
+    mutable QCache<QString, QIcon> m_thumbnailCache{ MAX_THUMBNAILS };
     QThreadPool m_thumbnailingPool;
-    QSet<QString> m_failed;
-    QSet<QString> watched;
+    QHash<QString, quint64> m_pending;
+    quint64 m_lastRequest = 0;
+    QStringList m_watched;
     QFileSystemWatcher watcher;
 };
 

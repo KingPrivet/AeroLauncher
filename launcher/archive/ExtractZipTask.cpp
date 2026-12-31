@@ -23,8 +23,16 @@
 
 namespace MMCZip {
 
+ExtractZipTask::~ExtractZipTask()
+{
+    m_cancelRequested = true;
+    m_zipFuture.waitForFinished();
+}
+
 void ExtractZipTask::executeTask()
 {
+    m_cancelRequested = false;
+    setAbortable(true);
     m_zipFuture = QtConcurrent::run(QThreadPool::globalInstance(), [this]() { return extractZip(); });
     connect(&m_zipWatcher, &QFutureWatcher<Result<>>::finished, this, &ExtractZipTask::finish);
     m_zipWatcher.setFuture(m_zipFuture);
@@ -52,7 +60,7 @@ auto ExtractZipTask::extractZip() -> Result<>
     setProgress(0, m_input.getFiles().count());
     auto fileName = m_input.getZipName();
     if (const auto result = m_input.parse([this, &target, &target_top_dir, ext, &extracted](ArchiveReader::File* f) -> Result<> {
-            if (m_zipFuture.isCanceled())
+            if (m_cancelRequested)
                 return std::unexpected{ "Cancelled" };
             setProgress(m_progress + 1, m_progressTotal);
             QString file_name = f->filename();
@@ -109,7 +117,7 @@ auto ExtractZipTask::extractZip() -> Result<>
 
 void ExtractZipTask::finish()
 {
-    if (m_zipFuture.isCanceled()) {
+    if (m_cancelRequested) {
         emitAborted();
     } else if (auto result = m_zipFuture.result(); !result) {
         emitFailed(result.error());
@@ -120,10 +128,9 @@ void ExtractZipTask::finish()
 
 bool ExtractZipTask::abort()
 {
-    if (m_zipFuture.isRunning()) {
-        m_zipFuture.cancel();
-        // NOTE: Here we don't do `emitAborted()` because it will be done when `m_build_zip_future` actually cancels, which may not occur
-        // immediately.
+    if (isRunning()) {
+        m_cancelRequested = true;
+        setAbortable(false);
         return true;
     }
     return false;

@@ -24,6 +24,7 @@
 #include <QUrl>
 #include <QVariant>
 
+#include "Result.h"
 #include "minecraft/ModLoaderType.h"
 #include "modplatform/ModIndex.h"
 
@@ -77,7 +78,8 @@ class V1 {
      * This creates a new index if one does not exist already
      * TODO: Ask the user if they want to override, and delete the old mod's files, or keep the old one.
      * */
-    static void updateModIndex(const QDir& indexDir, Mod& mod);
+    static Result<> updateModIndex(const QDir& indexDir, Mod& mod);
+    static QString modIndexFileName(const QDir& indexDir, const QString& slug);
 
     /* Deletes the metadata for the mod with the given slug. If the metadata doesn't exist, it does nothing. */
     static void deleteModIndex(const QDir& indexDir, QString& modSlug);

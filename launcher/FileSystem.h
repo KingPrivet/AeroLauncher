@@ -300,6 +300,12 @@ class create_link : public QObject {
  */
 bool move(const QString& source, const QString& dest);
 
+// Publish a complete prepared directory on the same filesystem and roll back on failure.
+Result<> replacePreparedDirectory(const QString& prepared, const QString& destination);
+
+// Journal the old files until the staged update has completed.
+Result<> applyStagedUpdate(const QString& prepared, const QString& destination, const QStringList& removePaths, bool keepExistingWorlds);
+
 /**
  * Delete a folder recursively
  *

@@ -1,69 +1,40 @@
-﻿$ErrorActionPreference = "Stop"
-
+param(
+    [switch]$Force,
+    [string]$BuildDir = (Join-Path $PSScriptRoot 'build'),
+    [string]$Cmake = 'cmake',
+    [string]$MakeNsis = 'makensis'
+)
+$ErrorActionPreference = 'Stop'
 $Root = $PSScriptRoot
-$BuildDir = Join-Path $Root "build\app"
-$InstallDir = Join-Path $Root "install"
-$Cmake = "C:\Qt\Tools\CMake_64\bin\cmake.exe"
-$MakeNsis = "C:\Program Files (x86)\NSIS\makensis.exe"
-
-$env:PATH = "C:\Qt\Tools\mingw1310_64\bin;C:\Qt\Tools\CMake_64\bin;C:\Qt\Tools\Ninja;C:\Qt\6.11.2\mingw_64\bin;" + $env:PATH
-
-# Check if CMakeCache points to a moved/old path; if so, reconfigure cleanly for current folder
-$cacheFile = Join-Path $BuildDir "CMakeCache.txt"
-$needsConfigure = $true
-if (Test-Path $cacheFile) {
-    $cacheText = Get-Content $cacheFile -Raw
-    $expectedSrc = ($Root -replace '\\', '/')
-    if ($cacheText -match [regex]::Escape("CMAKE_HOME_DIRECTORY:INTERNAL=$expectedSrc")) {
-        $needsConfigure = $false
-    }
+$target = Join-Path $Root 'AeroLauncher-Setup.exe'
+if ((Test-Path $target) -and !$Force) { throw 'Use -Force to replace the existing installer after a successful build' }
+$stage = Join-Path $Root ('.windows-staging-' + [guid]::NewGuid().ToString())
+function Require-Success([string]$Step) {
+    if ($LASTEXITCODE -ne 0) { throw "$Step failed ($LASTEXITCODE)" }
 }
-
-if ($needsConfigure) {
-    Write-Host "==> Project folder moved — reconfiguring CMake for $Root..." -ForegroundColor Yellow
-    if (Test-Path $BuildDir) {
-        Remove-Item $BuildDir -Recurse -Force
-    }
-    $pkgconfItem = Get-ChildItem (Join-Path $Root "cmake\vcpkg\downloads\tools\msys2") -Recurse -Filter pkgconf.exe -ErrorAction SilentlyContinue | Select-Object -First 1
-    $pkgconf = if ($pkgconfItem) { $pkgconfItem.FullName } else { "" }
-    $vcpkgRoot = (Join-Path $Root "build\vcpkg_installed\x64-mingw-dynamic") -replace '\\', '/'
-    $netAuthRoot = (Join-Path $Root "build\qtnetworkauth-install") -replace '\\', '/'
-    $env:PKG_CONFIG_PATH = Join-Path $Root "build\vcpkg_installed\x64-mingw-dynamic\lib\pkgconfig"
-
-    & $Cmake `
-        -S $Root `
-        -B $BuildDir `
-        -G Ninja `
-        -DCMAKE_BUILD_TYPE=Release `
-        -DBUILD_TESTING=OFF `
-        -DLauncher_BUILD_PLATFORM=windows-mingw-x64 `
-        -DPKG_CONFIG_EXECUTABLE="$pkgconf" `
-        -DQt6NetworkAuth_DIR="$netAuthRoot/lib/cmake/Qt6NetworkAuth" `
-        -DCMAKE_PREFIX_PATH="C:/Qt/6.11.2/mingw_64;$netAuthRoot;$vcpkgRoot" `
-        -DCMAKE_INSTALL_PREFIX="$($InstallDir -replace '\\', '/')"
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-}
-
-Write-Host "==> [1/3] Compiling Aero Launcher..." -ForegroundColor Cyan
-& $Cmake --build $BuildDir --parallel
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-Write-Host "==> [2/3] Updating install folder..." -ForegroundColor Cyan
-Copy-Item (Join-Path $BuildDir "aerolauncher.exe") $InstallDir -Force
-Copy-Item (Join-Path $BuildDir "aerolauncher_filelink.exe") $InstallDir -Force
-if (Test-Path (Join-Path $BuildDir "jars")) {
-    Copy-Item (Join-Path $BuildDir "jars\*") (Join-Path $InstallDir "jars\") -Force
-}
-
-if (Test-Path $MakeNsis) {
-    Write-Host "==> [3/3] Rebuilding AeroLauncher-Setup.exe..." -ForegroundColor Cyan
-    Push-Location $InstallDir
+Push-Location $Root
+try {
+    & $Cmake --preset default -B $BuildDir -D BUILD_TESTING=ON -D Launcher_ALLOW_BUILTIN_UPDATER=OFF
+    Require-Success 'Configure'
+    & $Cmake --build $BuildDir --config Release --parallel
+    Require-Success 'Compile'
+    $env:QT_QPA_PLATFORM = 'offscreen'
+    & ctest --test-dir $BuildDir -C Release --output-on-failure --no-tests=error
+    Require-Success 'Tests'
+    New-Item "$stage/install" -ItemType Directory -Force | Out-Null
+    & $Cmake --install $BuildDir --config Release --prefix "$stage/install"
+    Require-Success 'Stage'
+    $nsisScript = (Resolve-Path (Join-Path $BuildDir 'program_info/win_install.nsi')).Path
+    Push-Location "$stage/install"
     try {
-        & $MakeNsis win_install.nsi
-    } finally {
-        Pop-Location
-    }
-    Write-Host "Done! Installer: $(Join-Path $Root 'AeroLauncher-Setup.exe')" -ForegroundColor Green
-} else {
-    Write-Host "Done! Executable: $(Join-Path $InstallDir 'aerolauncher.exe')" -ForegroundColor Green
+        & $MakeNsis -NOCD $nsisScript
+        Require-Success 'Installer'
+    } finally { Pop-Location }
+    $new = Join-Path $stage 'AeroLauncher-Setup.exe'
+    if (!(Test-Path $new -PathType Leaf) -or (Get-Item $new).Length -eq 0) { throw 'Missing installer' }
+    Copy-Item $new $target -Force:$Force
+    Write-Host "Built installer: $target"
+} finally {
+    Pop-Location
+    if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 }

@@ -7,6 +7,7 @@
 #include <tasks/Task.h>
 
 #include <FileSystem.h>
+#include <InstanceCopyPrefs.h>
 #include <StringUtils.h>
 
 #include <filesystem>
@@ -174,6 +175,108 @@ class FileSystemTest : public QObject {
         folder.append('/');
         QVERIFY(folder.endsWith('/'));
         f();
+    }
+
+    void test_copy_keeps_earlier_error()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const QDir source(temp.filePath("source"));
+        const QDir target(temp.filePath("target"));
+        QVERIFY(QDir().mkpath(source.path()));
+        QVERIFY(QDir().mkpath(target.path()));
+        QVERIFY(FS::write(source.filePath("first"), "original one"));
+        QVERIFY(FS::write(source.filePath("second"), "original two"));
+        FS::copy copy(source.path(), target.path());
+        QStringList traversalOrder;
+        connect(&copy, &FS::copy::fileCopied, this, [&traversalOrder](const QString& name) { traversalOrder.append(name); });
+        QVERIFY(copy(true));
+        QCOMPARE(traversalOrder.size(), 2);
+        const auto first = traversalOrder.first();
+        const auto last = traversalOrder.last();
+        QVERIFY(FS::write(target.filePath(first), "do not overwrite"));
+        QVERIFY(!copy());
+        QCOMPARE(copy.totalFailed(), 1);
+        QVERIFY(QFileInfo::exists(target.filePath(last)));
+        QCOMPARE(FS::read(target.filePath(first)).value_or(QByteArray()), QByteArray("do not overwrite"));
+    }
+
+    void test_instance_copy_exclusions_match_entire_paths()
+    {
+        InstanceCopyPrefs prefs;
+        prefs.copyMods = false;
+        prefs.copySaves = false;
+        const QRegularExpression filter(prefs.getSelectedFiltersAsRegex());
+        QVERIFY(filter.isValid());
+        QVERIFY(filter.match("minecraft/saves/my-world/level.dat").hasMatch());
+        QVERIFY(filter.match(".minecraft/mods/mod.jar").hasMatch());
+        QVERIFY(!filter.match(".minecraft/modstore/personal-file").hasMatch());
+        QVERIFY(!filter.match("backups/.minecraft/saves/copy").hasMatch());
+    }
+
+    void test_staged_update_restores_files_on_failure()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const QDir live(temp.filePath("live"));
+        const QDir staged(temp.filePath("staged"));
+        QVERIFY(QDir().mkpath(live.path()));
+        QVERIFY(QDir().mkpath(staged.filePath("conflict")));
+        QVERIFY(FS::write(live.filePath("outdated.jar"), "keep until commit"));
+        QVERIFY(FS::write(live.filePath("conflict"), "not a directory"));
+        QVERIFY(FS::write(staged.filePath("conflict/new.jar"), "replacement"));
+        QVERIFY(!FS::applyStagedUpdate(staged.path(), live.path(), { live.filePath("outdated.jar") }, true));
+        QCOMPARE(FS::read(live.filePath("outdated.jar")).value_or(QByteArray()), QByteArray("keep until commit"));
+        QCOMPARE(FS::read(live.filePath("conflict")).value_or(QByteArray()), QByteArray("not a directory"));
+        QVERIFY(!QFileInfo::exists(live.filePath("conflict/new.jar")));
+    }
+
+    void test_staged_update_preserves_worlds()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const QDir live(temp.filePath("live"));
+        const QDir staged(temp.filePath("staged"));
+        const auto world = QStringLiteral(".minecraft/saves/world/level.dat");
+        QVERIFY(QDir().mkpath(live.filePath(".minecraft/saves/world")));
+        QVERIFY(QDir().mkpath(staged.filePath(".minecraft/saves/world")));
+        QVERIFY(FS::write(live.filePath(world), "player world"));
+        QVERIFY(FS::write(staged.filePath(world), "default world"));
+        QVERIFY(FS::write(staged.filePath(".minecraft/saves/world/region/r.1.1.mca"), "unvisited region in pack"));
+        QVERIFY(FS::write(staged.filePath(".minecraft/saves/new-world/level.dat"), "separate new world"));
+        const auto caseWorld = QStringLiteral(".minecraft/saves/World/level.dat");
+        const bool sameWorld = QFileInfo::exists(live.filePath(caseWorld));
+        // Avoid creating two aliased files in the staged tree itself on a
+        // case-insensitive volume. On a case-sensitive disk both are valid.
+        if (!sameWorld)
+            QVERIFY(FS::write(staged.filePath(caseWorld), "separate capitalized world"));
+        QVERIFY(FS::write(live.filePath("outdated.jar"), "old mod"));
+        QVERIFY(FS::write(staged.filePath("replacement.jar"), "new mod"));
+        QVERIFY(FS::applyStagedUpdate(staged.path(), live.path(), { live.filePath("outdated.jar"), live.filePath(world) }, true));
+        QCOMPARE(FS::read(live.filePath(world)).value_or(QByteArray()), QByteArray("player world"));
+        QVERIFY(!QFileInfo::exists(live.filePath(".minecraft/saves/world/region/r.1.1.mca")));
+        QCOMPARE(FS::read(live.filePath(".minecraft/saves/new-world/level.dat")).value_or(QByteArray()), QByteArray("separate new world"));
+        QCOMPARE(FS::read(live.filePath(caseWorld)).value_or(QByteArray()),
+                 sameWorld ? QByteArray("player world") : QByteArray("separate capitalized world"));
+        QVERIFY(!QFileInfo::exists(live.filePath("outdated.jar")));
+        QCOMPARE(FS::read(live.filePath("replacement.jar")).value_or(QByteArray()), QByteArray("new mod"));
+    }
+
+    void test_prepared_directory_replaces_existing()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const QDir live(temp.filePath("java"));
+        const QDir staged(temp.filePath("new-java"));
+        QVERIFY(QDir().mkpath(live.path()));
+        QVERIFY(QDir().mkpath(staged.path()));
+        QVERIFY(FS::write(live.filePath("version"), "old"));
+        QVERIFY(FS::write(staged.filePath("version"), "new"));
+        QVERIFY(!FS::replacePreparedDirectory(temp.filePath("missing"), live.path()));
+        QCOMPARE(FS::read(live.filePath("version")).value_or(QByteArray()), QByteArray("old"));
+        QVERIFY(FS::replacePreparedDirectory(staged.path(), live.path()));
+        QCOMPARE(FS::read(live.filePath("version")).value_or(QByteArray()), QByteArray("new"));
+        QVERIFY(!QFileInfo::exists(staged.path()));
     }
 
     void test_copy_with_blacklist()

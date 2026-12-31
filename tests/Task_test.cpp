@@ -1,4 +1,6 @@
 #include <QTest>
+#include <QSignalSpy>
+#include <QNetworkAccessManager>
 #include <QThread>
 #include <QTimer>
 
@@ -6,6 +8,7 @@
 #include <tasks/MultipleOptionsTask.h>
 #include <tasks/SequentialTask.h>
 #include <tasks/Task.h>
+#include "net/NetJob.h"
 
 #include <array>
 
@@ -32,6 +35,38 @@ class BasicTask_MultiStep : public Task {
     auto isMultiStep() const -> bool override { return true; }
 
     void executeTask() override {}
+};
+
+class DeferredAbortTask : public Task {
+    Q_OBJECT
+   public:
+    bool abort() override
+    {
+        // Simulates extraction which only stops on a later event-loop cycle.
+        QTimer::singleShot(0, this, [this] { emitAborted(); });
+        return true;
+    }
+    bool canAbort() const override { return true; }
+   private:
+    void executeTask() override {}
+};
+
+class LateSuccessTask : public Task {
+   public:
+    bool canAbort() const override { return true; }
+    bool abort() override
+    {
+        // The child's work completed at about the same time as cancellation.
+        QTimer::singleShot(0, this, [this] { emitSucceeded(); });
+        return true;
+    }
+   private:
+    void executeTask() override {}
+};
+
+class FailingTask : public Task {
+   private:
+    void executeTask() override { emitFailed("expected failure"); }
 };
 
 class BigConcurrentTask : public ConcurrentTask {
@@ -88,6 +123,144 @@ class TaskTest : public QObject {
     Q_OBJECT
 
    private slots:
+    void test_abort_net_job_before_first_request()
+    {
+        QNetworkAccessManager network;
+        NetJob job("cancel before request", &network, 1);
+        QSignalSpy aborted(&job, &Task::aborted);
+        QSignalSpy finished(&job, &Task::finished);
+        QSignalSpy succeeded(&job, &Task::succeeded);
+        job.start();
+        QVERIFY(job.abort());
+        QCOMPARE(job.getState(), Task::State::AbortedByUser);
+        QCoreApplication::processEvents();
+        QCOMPARE(aborted.count(), 1);
+        QCOMPARE(finished.count(), 1);
+        QCOMPARE(succeeded.count(), 0);
+    }
+
+    void test_abort_sequence_waits_for_child_stop()
+    {
+        auto child = makeShared<DeferredAbortTask>();
+        SequentialTask sequence("cancel during extraction");
+        sequence.addTask(child);
+        QSignalSpy aborted(&sequence, &Task::aborted);
+        QSignalSpy finished(&sequence, &Task::finished);
+        QSignalSpy failed(&sequence, &Task::failed);
+        sequence.start();
+        QTRY_VERIFY(child->isRunning());
+        QVERIFY(sequence.abort());
+        QCOMPARE(finished.count(), 0);
+        QTRY_COMPARE(finished.count(), 1);
+        QCOMPARE(aborted.count(), 1);
+        QCOMPARE(failed.count(), 0);
+        QCOMPARE(child->getState(), Task::State::AbortedByUser);
+        QCOMPARE(sequence.getState(), Task::State::AbortedByUser);
+    }
+
+    void test_abort_options_before_first_attempt_data()
+    {
+        QTest::addColumn<bool>("withCandidate");
+        QTest::newRow("empty") << false;
+        QTest::newRow("queued") << true;
+    }
+
+    void test_abort_options_before_first_attempt()
+    {
+        QFETCH(bool, withCandidate);
+        MultipleOptionsTask options;
+        auto candidate = makeShared<BasicTask>();
+        if (withCandidate)
+            options.addTask(candidate);
+        QSignalSpy aborted(&options, &Task::aborted);
+        QSignalSpy finished(&options, &Task::finished);
+        QSignalSpy failed(&options, &Task::failed);
+        QSignalSpy succeeded(&options, &Task::succeeded);
+        options.start();
+        QVERIFY(options.abort());
+        QCoreApplication::processEvents();
+        QCOMPARE(options.getState(), Task::State::AbortedByUser);
+        QCOMPARE(candidate->getState(), Task::State::Inactive);
+        QCOMPARE(aborted.count(), 1);
+        QCOMPARE(finished.count(), 1);
+        QCOMPARE(failed.count(), 0);
+        QCOMPARE(succeeded.count(), 0);
+    }
+
+    void test_abort_options_ignores_late_success()
+    {
+        MultipleOptionsTask options;
+        auto candidate = makeShared<LateSuccessTask>();
+        auto fallback = makeShared<BasicTask>();
+        options.addTask(candidate);
+        options.addTask(fallback);
+        QSignalSpy aborted(&options, &Task::aborted);
+        QSignalSpy finished(&options, &Task::finished);
+        QSignalSpy failed(&options, &Task::failed);
+        QSignalSpy succeeded(&options, &Task::succeeded);
+        options.start();
+        QTRY_VERIFY(candidate->isRunning());
+        QVERIFY(options.abort());
+        QCOMPARE(finished.count(), 0);
+        QTRY_COMPARE(finished.count(), 1);
+        QCOMPARE(candidate->getState(), Task::State::Succeeded);
+        QCOMPARE(fallback->getState(), Task::State::Inactive);
+        QCOMPARE(options.getState(), Task::State::AbortedByUser);
+        QCOMPARE(aborted.count(), 1);
+        QCOMPARE(failed.count(), 0);
+        QCOMPARE(succeeded.count(), 0);
+    }
+
+    void test_abort_options_from_started_signal_and_reuse()
+    {
+        MultipleOptionsTask options;
+        auto candidate = makeShared<BasicTask>();
+        options.addTask(candidate);
+        QSignalSpy finished(&options, &Task::finished);
+        const auto connection = connect(&options, &Task::started, this, [&options] { QVERIFY(options.abort()); });
+        options.start();
+        QCOMPARE(options.getState(), Task::State::AbortedByUser);
+        QCOMPARE(finished.count(), 1);
+        disconnect(connection);
+        options.clear();
+        options.addTask(candidate);
+        options.start();
+        QTRY_COMPARE(finished.count(), 2);
+        QCOMPARE(options.getState(), Task::State::Succeeded);
+    }
+
+    void test_options_fallback_succeeds()
+    {
+        MultipleOptionsTask options;
+        auto failed = makeShared<FailingTask>();
+        auto successful = makeShared<BasicTask>();
+        auto unused = makeShared<BasicTask>();
+        options.addTask(failed);
+        options.addTask(successful);
+        options.addTask(unused);
+        QSignalSpy finished(&options, &Task::finished);
+        options.start();
+        QTRY_COMPARE(finished.count(), 1);
+        QVERIFY(options.wasSuccessful());
+        QCOMPARE(failed->getState(), Task::State::Failed);
+        QVERIFY(successful->wasSuccessful());
+        QCOMPARE(unused->getState(), Task::State::Inactive);
+    }
+
+    void test_sequence_failure_does_not_start_next_step()
+    {
+        SequentialTask sequence;
+        auto failed = makeShared<FailingTask>();
+        auto unused = makeShared<BasicTask>();
+        sequence.addTask(failed);
+        sequence.addTask(unused);
+        QSignalSpy finished(&sequence, &Task::finished);
+        sequence.start();
+        QTRY_COMPARE(finished.count(), 1);
+        QCOMPARE(sequence.getState(), Task::State::Failed);
+        QCOMPARE(unused->getState(), Task::State::Inactive);
+    }
+
     void test_SetStatus_NoMultiStep()
     {
         BasicTask t;

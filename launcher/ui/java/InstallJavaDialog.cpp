@@ -22,6 +22,8 @@
 #include <QDialogButtonBox>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QFileInfo>
+#include <QTemporaryDir>
 #include <QVBoxLayout>
 #include <QWidget>
 #include <utility>
@@ -30,6 +32,7 @@
 #include "BaseVersionList.h"
 #include "FileSystem.h"
 #include "Filter.h"
+#include "java/JavaUtils.h"
 #include "java/download/ArchiveDownloadTask.h"
 #include "java/download/ManifestDownloadTask.h"
 #include "meta/Index.h"
@@ -332,35 +335,53 @@ void InstallDialog::done(int result)
             if (meta) {
                 Task::Ptr task;
                 auto finalPath = FS::PathCombine(APPLICATION->javaPath(), meta->m_name);
-                auto deletePath = [finalPath] { FS::deletePath(finalPath); };
+                if (!FS::ensureFolderPathExists(APPLICATION->javaPath())) {
+                    CustomMessageBox::selectable(this, tr("Could not install Java"), tr("Could not create the Java directory."),
+                                                 QMessageBox::Warning)->exec();
+                    return;
+                }
+                QTemporaryDir staging(FS::PathCombine(APPLICATION->javaPath(), QStringLiteral(".aero-java-XXXXXX")));
+                if (!staging.isValid()) {
+                    CustomMessageBox::selectable(this, tr("Could not prepare Java installation"), staging.errorString(), QMessageBox::Warning)->exec();
+                    return;
+                }
+                const auto stagedPath = FS::PathCombine(staging.path(), meta->m_name);
                 switch (meta->downloadType) {
                     case Java::DownloadType::Manifest:
-                        task = makeShared<ManifestDownloadTask>(meta->url, finalPath, meta->checksumType, meta->checksumHash);
+                        task = makeShared<ManifestDownloadTask>(meta->url, stagedPath, meta->checksumType, meta->checksumHash);
                         break;
                     case Java::DownloadType::Archive:
-                        task = makeShared<ArchiveDownloadTask>(meta->url, finalPath, meta->checksumType, meta->checksumHash);
+                        task = makeShared<ArchiveDownloadTask>(meta->url, stagedPath, meta->checksumType, meta->checksumHash);
                         break;
                     case Java::DownloadType::Unknown:
                         QString error = QString(tr("Could not determine Java download type!"));
                         CustomMessageBox::selectable(this, tr("Error"), error, QMessageBox::Warning)->show();
-                        deletePath();
                         return;
                 }
 #if defined(Q_OS_MACOS)
                 auto seq = makeShared<SequentialTask>(tr("Install Java"));
                 seq->addTask(task);
-                seq->addTask(makeShared<Java::SymlinkTask>(finalPath));
+                seq->addTask(makeShared<Java::SymlinkTask>(stagedPath));
                 task = seq;
 #endif
-                connect(task.get(), &Task::failed, this, [this, &deletePath](const QString& reason) {
-                    QString error = QString("Java download failed: %1").arg(reason);
-                    CustomMessageBox::selectable(this, tr("Error"), error, QMessageBox::Warning)->show();
-                    deletePath();
-                });
-                connect(task.get(), &Task::aborted, this, deletePath);
                 ProgressDialog pg(this);
                 pg.showSkipButton();
                 pg.execWithTask(task.get());
+                if (!task->wasSuccessful()) {
+                    if (task->getState() == Task::State::Failed)
+                        CustomMessageBox::selectable(this, tr("Could not install Java"), task->failReason(), QMessageBox::Warning)->exec();
+                    return;
+                }
+
+                if (!QFileInfo(FS::PathCombine(stagedPath, "bin", JavaUtils::javaExecutable)).isFile()) {
+                    CustomMessageBox::selectable(this, tr("Could not install Java"), tr("The downloaded Java executable is missing."),
+                                                 QMessageBox::Warning)->exec();
+                    return;
+                }
+                if (auto result = FS::replacePreparedDirectory(stagedPath, finalPath); !result) {
+                    CustomMessageBox::selectable(this, tr("Could not install Java"), result.error(), QMessageBox::Warning)->exec();
+                    return;
+                }
             } else {
                 return;
             }

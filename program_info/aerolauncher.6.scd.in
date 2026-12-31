@@ -30,7 +30,7 @@ Here are the current features of Prism Launcher.
 	Show the configuration window of the instance specified by INSTANCE_ID.
 
 *--alive*
-	Write a small 'live.check' file after Prism Launcher starts.
+	Write a small 'live.check' file after Aero Launcher starts and 'main.ready' when the main launcher window is ready.
 
 *-h, --help*
 	Display help text and exit.

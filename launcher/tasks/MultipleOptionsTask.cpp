@@ -40,6 +40,15 @@ MultipleOptionsTask::MultipleOptionsTask(const QString& task_name) : ConcurrentT
 
 void MultipleOptionsTask::executeNextSubTask()
 {
+    // Cancellation and an already-published terminal state take priority over
+    // the results of any candidate, including a late success after abort().
+    if (!isRunning() || m_abortRequested) {
+        ConcurrentTask::executeNextSubTask();
+        return;
+    }
+    if (!m_doing.isEmpty())
+        return;
+
     if (m_done.size() != m_failed.size()) {
         emitSucceeded();
         return;

@@ -1,0 +1,56 @@
+# A local package recipe for a checked-out AeroLauncher revision.
+# Use build-pkg.sh to set the source checkout and validate pkgver.
+pkgname=aerolauncher
+pkgver=1.0.1
+pkgrel=1
+pkgdesc='Frutiger Aero-themed Minecraft Java Edition launcher'
+arch=('x86_64')
+url='https://github.com/KingPrivet/AeroLauncher'
+license=('GPL-3.0-only')
+depends=(
+  cmark
+  gamemode
+  glibc
+  libarchive
+  libgcc
+  libstdc++
+  qrencode
+  'qt6-base>=6.8'
+  qt6-imageformats
+  qt6-networkauth
+  qt6-svg
+  tomlplusplus
+  zlib
+)
+makedepends=(cmake desktop-file-utils extra-cmake-modules git jdk21-openjdk ninja pkgconf scdoc)
+optdepends=(
+  'java-runtime: to run Minecraft using a system Java version'
+  'glfw: to use the system GLFW library'
+  'openal: to use the system OpenAL library'
+  'qt6-wayland: to use the Wayland Qt platform plugin'
+)
+
+# The revision and libnbtplusplus submodule are supplied by the CI checkout.
+source=()
+sha256sums=()
+options=('!debug' '!lto')
+
+build() {
+  source "$AEROLAUNCHER_SOURCE_ROOT/packaging/linux/common.sh"
+  export JAVA_HOME=/usr/lib/jvm/java-21-openjdk
+  export PATH="$JAVA_HOME/bin:$PATH"
+  aero_configure "$AEROLAUNCHER_SOURCE_ROOT" "$srcdir/build" 'arch-linux-x86_64'
+  cmake --build "$srcdir/build" --parallel "$(aero_jobs)"
+}
+
+check() {
+  source "$AEROLAUNCHER_SOURCE_ROOT/packaging/linux/common.sh"
+  aero_check "$srcdir/build" "$(aero_jobs)"
+}
+
+package() {
+  source "$AEROLAUNCHER_SOURCE_ROOT/packaging/linux/common.sh"
+  DESTDIR="$pkgdir" cmake --install "$srcdir/build"
+  install -Dm644 "$AEROLAUNCHER_SOURCE_ROOT/COPYING.md" "$pkgdir/usr/share/licenses/$pkgname/third-party-notices"
+  aero_verify_staging "$pkgdir"
+}

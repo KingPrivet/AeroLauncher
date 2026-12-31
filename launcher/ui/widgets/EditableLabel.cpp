@@ -20,49 +20,43 @@
 
 #include <QBoxLayout>
 #include <QEvent>
-#include <QFrame>
-#include <QResizeEvent>
+#include <QKeyEvent>
 #include <QSizePolicy>
-#include <QTimer>
 #include <QtAssert>
 
-namespace {
-void autoResize(QTextEdit* edit)
-{
-    edit->setFixedHeight(static_cast<int>(edit->document()->size().height()));
-}
-}  // namespace
-
-EditableLabel::EditableLabel(QWidget* parent) : QWidget(parent), m_edit(new QTextEdit(this))
+EditableLabel::EditableLabel(QWidget* parent) : QWidget(parent), m_edit(new QLineEdit(this))
 {
     auto* layout = new QVBoxLayout();
     layout->setContentsMargins(0, 0, 0, 0);
     layout->addWidget(m_edit);
     setLayout(layout);
 
-    m_edit->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
-    m_edit->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    m_edit->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_edit->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    m_edit->setObjectName(QStringLiteral("instanceNameEditor"));
+    m_edit->setAccessibleName(tr("Instance name"));
+    m_edit->setAlignment(Qt::AlignHCenter);
+    m_edit->setStyleSheet(QStringLiteral(
+        "QLineEdit#instanceNameEditor { background: transparent; border: 0; padding: 2px 3px; }"
+        "QLineEdit#instanceNameEditor:focus { border-bottom: 1px solid palette(highlight); }"));
     m_edit->installEventFilter(this);
-    m_edit->setFrameStyle(QFrame::NoFrame);
-    m_edit->setTabChangesFocus(true);
-
-    updatePalette();
 }
 
 void EditableLabel::setText(const QString& text)
 {
-    m_edit->setPlainText(text);
-    m_edit->setAlignment(Qt::AlignHCenter);
-    m_edit->document()->clearUndoRedoStacks();
-    autoResize(m_edit);
+    m_text = text;
+    m_edit->setToolTip(QStringLiteral("<p>%1</p>").arg(text.toHtmlEscaped()));
+    updateDisplayText();
 }
 
-void EditableLabel::updatePalette()
+void EditableLabel::updateDisplayText()
 {
-    QPalette transparentPalette = palette();
-    transparentPalette.setBrush(QPalette::Base, QColorConstants::Transparent);
-    m_edit->setPalette(transparentPalette);
+    if (m_editing) {
+        m_edit->setText(m_text);
+    } else {
+        const auto margins = m_edit->textMargins();
+        const auto width = qMax(0, m_edit->contentsRect().width() - margins.left() - margins.right() - 8);
+        m_edit->setText(m_edit->fontMetrics().elidedText(m_text, Qt::ElideRight, width));
+    }
 }
 
 bool EditableLabel::eventFilter(QObject* watched, QEvent* event)
@@ -71,24 +65,22 @@ bool EditableLabel::eventFilter(QObject* watched, QEvent* event)
 
     switch (event->type()) {
         case QEvent::FocusIn:
-            m_oldText = m_edit->toPlainText();
-            QTimer::singleShot(0, m_edit, &QTextEdit::selectAll);
+            m_editing = true;
+            updateDisplayText();
+            m_edit->selectAll();
             return false;
         case QEvent::FocusOut: {
-            m_edit->setTextCursor(QTextCursor(m_edit->document()));
-            m_edit->document()->clearUndoRedoStacks();
-            QString newText = m_edit->toPlainText();
-            if (m_oldText != newText) {
-                autoResize(m_edit);
+            const auto newText = m_edit->text();
+            m_editing = false;
+            if (m_text != newText)
                 emit textChanged(newText);
-            }
+            updateDisplayText();
             return false;
         }
         case QEvent::KeyPress: {
             const auto* keyEvent = static_cast<QKeyEvent*>(event);
             if (keyEvent->key() == Qt::Key_Escape) {
-                m_edit->setPlainText(m_oldText);
-                m_edit->setAlignment(Qt::AlignHCenter);
+                m_edit->setText(m_text);
                 m_edit->clearFocus();
                 return true;
             }
@@ -100,17 +92,9 @@ bool EditableLabel::eventFilter(QObject* watched, QEvent* event)
         }
         case QEvent::Resize:
         case QEvent::StyleChange:
-            if (event->type() == QEvent::Resize) {
-                const auto* resizeEvent = static_cast<QResizeEvent*>(event);
-                if (resizeEvent->oldSize().width() == resizeEvent->size().width()) {
-                    return false;
-                }
-            }
-
-            QTimer::singleShot(0, [edit = m_edit] { autoResize(edit); });
-            return false;
-        case QEvent::PaletteChange:
-            updatePalette();
+        case QEvent::FontChange:
+            if (!m_editing)
+                updateDisplayText();
             return false;
         default:
             return QWidget::eventFilter(watched, event);

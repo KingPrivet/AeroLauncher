@@ -191,6 +191,8 @@ Task::Ptr GetModDependenciesTask::getProjectInfoTask(const std::shared_ptr<PackD
 
 void GetModDependenciesTask::subTaskFailed(Task::Ptr task, const QString& msg)
 {
+    if (!m_doing.contains(task.get()))
+        return;
     ConcurrentTask::subTaskFailed(task, msg);
     m_failed.remove(task.get());
 }

@@ -99,6 +99,7 @@ class FlameCreationTask final : public InstanceTask {
     // Handle to allow aborting
     Task::Ptr m_processUpdateFileInfoJob = nullptr;
     NetJob::Ptr m_filesJob = nullptr;
+    bool m_cancelRequested = false;
 
     ModLoaderType m_loaderType;
     QString m_loaderUid, m_loaderVersion, m_mcVersion;

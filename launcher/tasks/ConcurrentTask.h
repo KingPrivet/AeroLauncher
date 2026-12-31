@@ -67,6 +67,7 @@ class ConcurrentTask : public Task {
     void addTask(Task::Ptr task);
 
    public slots:
+    void start() override;
     bool abort() override;
 
     /** Resets the internal state of the task.
@@ -93,6 +94,7 @@ class ConcurrentTask : public Task {
     virtual void updateState();
 
     void startSubTask(Task::Ptr task);
+    void queueNextSubTask();
 
    protected:
     QQueue<Task::Ptr> m_queue;
@@ -105,4 +107,7 @@ class ConcurrentTask : public Task {
     QHash<QUuid, std::shared_ptr<TaskStepProgress>> m_task_progress;
 
     int m_total_max_size;
+    bool m_abortRequested = false;
+    bool m_abortFailed = false;
+    quint64 m_runGeneration = 0;
 };

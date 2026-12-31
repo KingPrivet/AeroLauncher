@@ -13,7 +13,7 @@
 
 Aero Launcher — это свободный лаунчер для Minecraft (Java Edition), который позволяет держать несколько установок (инстансов) Minecraft рядом, управлять версиями, модами, ресурспаками, мирами и аккаунтами. Основа — Prism Launcher 12 (GPL-3.0), плюс собственное оформление и доработки.
 
-**Релиз Aero Launcher:** [v1.0.0](https://github.com/KingPrivet/AeroLauncher/releases/tag/v1.0.0) · **Основа:** Prism Launcher 12 · **Платформа:** Windows (пока что) · **Лицензия:** GPL-3.0
+**Версия исходников Aero Launcher:** 1.0.1 · **Основа:** Prism Launcher 12 · **Платформы:** Windows x64, Linux x86_64 · **Лицензия:** GPL-3.0
 
 ## Чем отличается от Prism Launcher
 
@@ -27,16 +27,36 @@ Aero Launcher — это свободный лаунчер для Minecraft (Jav
 
 ### Windows
 
-1. Скачай `AeroLauncher-Setup.exe` из раздела **Releases** (или из корня репозитория).
+1. Скачай `AeroLauncher-Setup.exe` из раздела [Releases](https://github.com/KingPrivet/AeroLauncher/releases).
 2. Запусти установщик — он поставит лаунчер в `%LOCALAPPDATA%\Programs\AeroLauncher`, создаст ярлыки и пункт удаления в «Приложениях».
 3. Запусти **Aero Launcher** с ярлыка или из меню «Пуск».
 
-Установка не требует прав администратора. Портативный режим: скачай архив с бинарниками и запусти `aerolauncher.exe` из папки.
+Установка не требует прав администратора. Портативный режим: скачай архив AeroLauncher-Windows-x64-Portable-1.0.1.zip, полностью распакуй и запусти `aerolauncher.exe` из папки.
+
+Артефакты Windows не подписаны. Встроенный обновлятор выключен до готовности
+собственного совместимого канала обновлений. Если старая версия переназначила
+ссылки Prism, Modrinth или CurseForge, переустанови исходное приложение или
+выбери его в настройках Windows: старый установщик не сохранял прежние команды.
+
+### Linux x86_64
+
+В разделе Releases используй пакет строго для своего дистрибутива:
+
+- Debian 13: `sudo apt install ./aerolauncher_1.0.1-1~debian13_amd64.deb`
+- Ubuntu 26.04: `sudo apt install ./aerolauncher_1.0.1-1~ubuntu26.04_amd64.deb`
+- Ubuntu 26.10: `sudo apt install ./aerolauncher_1.0.1-1~ubuntu26.10_amd64.deb`
+- Arch Linux: `sudo pacman -U ./aerolauncher-1.0.1-1-x86_64.pkg.tar.zst`
+- NixOS: используй flake из тега `v1.0.1` и пакет `aerolauncher` в
+  `environment.systemPackages`, см. [инструкции](packaging/nixos/README.md).
+
+Linux-пакеты используют библиотеки дистрибутива и установленную Java.
+Для сборки собственного пакета см. каталог [packaging](packaging/).
+Проверяй контрольные суммы из `SHA256SUMS.txt`.
 
 ### Требования
 
-- Windows 10/11 x64 (поддержка других платформ — в планах);
-- **Java 21+** для Minecraft 1.20.5 и новее (для старых версий — Java 8/17); лаунчер может скачать подходящую Java автоматически;
+- Windows 10/11 x64 или один из перечисленных дистрибутивов Linux x86_64;
+- **Java 21+** для Minecraft 1.20.5 и новее (для старых версий — Java 8/17); в Windows лаунчер может скачать подходящую Java автоматически; на Linux используй пакеты дистрибутива;
 - ~1 ГБ на диске под лаунчер и библиотеки (плюс место под сами версии игры и ассеты).
 
 ## Сборка из исходников
@@ -44,7 +64,7 @@ Aero Launcher — это свободный лаунчер для Minecraft (Jav
 Нужны: CMake ≥ 3.25, компилятор с C++20 (MSVC 2022 / GCC / Clang), Qt 6, vcpkg (бутстрап — `cmake/vcpkg`), Java для тестов.
 
 ```bash
-git clone --recursive <url-репозитория> AeroLauncher
+git clone --recursive https://github.com/KingPrivet/AeroLauncher AeroLauncher
 cd AeroLauncher
 
 # конфигурация (пресет по умолчанию подтянет зависимости через vcpkg)
@@ -54,9 +74,13 @@ cmake --preset default
 cmake --build --preset default
 ```
 
+Запуск тестов: `ctest --preset default --build-config Release --output-on-failure`.
+
 Готовый бинарник появится в `build/` (`aerolauncher.exe`). Для установщика Windows используется NSIS-скрипт из `program_info/` (генерируется при сборке, собирается `makensis`).
 
 ## Участие
+
+Обязательно соблюдай [правила проверки регрессий](AGENTS.md) и [порядок выпуска](packaging/release.md).
 
 - Багрепорты и предложения — в Issues.
 - Pull request'ы приветствуются: форк открыт (GPL-3.0), сохраняй копирайты и упоминание Prism Launcher.
@@ -75,6 +99,6 @@ Minecraft — товарный знак Mojang Synergies AB / Microsoft. Aero La
 <details>
 <summary><b>English summary</b></summary>
 
-**Aero Launcher** is a Frutiger Aero–themed fork of Prism Launcher 12 for Minecraft: Java Edition (GPL-3.0), currently targeting Windows. Differences from Prism: offline accounts can be added and launched without a Microsoft account, missing libraries (e.g. LWJGL natives) are downloaded automatically before an offline launch when a network is available (fully local when everything is already present), "Download All" works with any account, custom `frutiger_aero` theme and NSIS installer. Build with `cmake --preset default && cmake --build --preset default`. Not affiliated with Mojang, Microsoft, Prism Launcher or PolyMC.
+**Aero Launcher** is a Frutiger Aero–themed fork of Prism Launcher 12 for Minecraft: Java Edition (GPL-3.0), targeting Windows x64 and native Linux x86_64 packaging (Debian 13, Ubuntu 26.04/26.10, Arch and NixOS). Differences from Prism: offline accounts can be added and launched without a Microsoft account, missing libraries (e.g. LWJGL natives) are downloaded automatically before an offline launch when a network is available (fully local when everything is already present), "Download All" works with any account, custom `frutiger_aero` theme and NSIS installer. Build with `cmake --preset default && cmake --build --preset default`. Not affiliated with Mojang, Microsoft, Prism Launcher or PolyMC.
 
 </details>

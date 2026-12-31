@@ -21,8 +21,9 @@
 
 #include "net/NetJob.h"
 #include "tasks/SequentialTask.h"
+#include <QTemporaryDir>
+#include <memory>
 
-#include "minecraft/mod/tasks/LocalResourceUpdateTask.h"
 #include "modplatform/ModIndex.h"
 
 class ResourceFolderModel;
@@ -43,20 +44,19 @@ class ResourceDownloadTask : public SequentialTask {
     const QString& getName() const { return m_pack->name; }
     ModPlatform::IndexedPack::Ptr getPack() { return m_pack; }
 
+   protected:
+    void executeTask() override;
+
    private:
     ModPlatform::IndexedPack::Ptr m_pack;
     ModPlatform::IndexedVersion m_pack_version;
     ResourceFolderModel* m_pack_model;
 
     NetJob::Ptr m_filesNetJob;
-    LocalResourceUpdateTask::Ptr m_update_task;
+    std::unique_ptr<QTemporaryDir> m_staging;
+    QString m_prepareError;
 
     void downloadProgressChanged(qint64 current, qint64 total);
     void downloadFailed(QString reason);
     void downloadSucceeded();
-
-    std::tuple<QString, QString> to_delete{ "", "" };
-
-   private slots:
-    void hasOldResource(const QString& name, const QString& filename);
 };

@@ -3,6 +3,7 @@
 #include <QDir>
 
 #include "Application.h"
+#include "FileSystem.h"
 #include "minecraft/MinecraftInstance.h"
 #include "minecraft/MinecraftLoadAndCheck.h"
 #include "settings/SettingsObject.h"
@@ -99,6 +100,25 @@ void InstanceTask::setOverride(bool override, const QString& instanceIdToOverrid
     }
 }
 
+void InstanceTask::inheritUpdatePlan(const InstanceTask& child)
+{
+    setOverride(child.shouldOverride(), child.originalInstanceID());
+    m_filesToRemove = child.m_filesToRemove;
+    m_shouldDeleteSaves = child.m_shouldDeleteSaves;
+}
+
+bool InstanceTask::seedStagedSettings(const BaseInstance* previous)
+{
+    if (!previous)
+        return true;
+    const auto source = FS::PathCombine(previous->instanceRoot(), "instance.cfg");
+    const auto target = FS::PathCombine(m_stagingPath, "instance.cfg");
+    if (auto data = FS::read(source); data && FS::write(target, *data))
+        return true;
+    emitFailed(tr("Could not preserve the settings of the existing instance."));
+    return false;
+}
+
 ShouldDeleteSaves askIfShouldDeleteSaves(QWidget* parent)
 {
     auto* dialog = CustomMessageBox::selectable(parent, QObject::tr("Delete Existing Save Files"),
@@ -114,7 +134,7 @@ void InstanceTask::scheduleToDelete(QWidget* parent, const QDir& dir, const QStr
     if (path.isEmpty()) {
         return;
     }
-    if (path.startsWith("saves/")) {
+    if (QDir::cleanPath(path).startsWith("saves/", Qt::CaseInsensitive)) {
         if (m_shouldDeleteSaves == ShouldDeleteSaves::NotAsked) {
             m_shouldDeleteSaves = askIfShouldDeleteSaves(parent);
         }

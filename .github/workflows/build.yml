@@ -1,180 +1,143 @@
 name: Build
 
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [release/aero-1.0.1]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-on:
-  merge_group:
-    types: [checks_requested]
-  pull_request:
-  workflow_call:
-    inputs:
-      build-type:
-        description: Type of build (Debug or Release)
-        type: string
-        default: Debug
-      environment:
-        description: Deployment environment to run under
-        type: string
-  workflow_dispatch:
-    inputs:
-      build-type:
-        description: Type of build (Debug or Release)
-        type: string
-        default: Debug
-
-permissions: {}
-
 jobs:
-  build:
-    name: Build (${{ matrix.artifact-name }})
+  windows:
+    name: Windows x64 (MSVC)
+    runs-on: windows-2022
+    timeout-minutes: 180
+    env:
+      ARTIFACT_NAME: Windows-MSVC-x64
+      BUILD_PLATFORM: windows-msvc-x64
+      BUILD_TYPE: Release
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: ./.github/actions/setup-dependencies
+        with:
+          build-type: Release
+          artifact-name: Windows-MSVC-x64
+          vcvars-arch: amd64
+          qt-version: 6.11.2
+      - uses: actions/setup-java@v6.3.0
+        with:
+          distribution: zulu
+          java-version: '21'
+      - name: Configure
+        shell: pwsh
+        run: |
+          cmake --preset ci -D VCPKG_HOST_TRIPLET=x64-windows -D VCPKG_TARGET_TRIPLET=x64-windows -D BUILD_TESTING=ON -D Launcher_ALLOW_BUILTIN_UPDATER=OFF
+      - name: Compile
+        run: cmake --build --preset ci --config Release
+      - name: Tests
+        run: ctest --preset ci --build-config Release --output-on-failure --no-tests=error
+      - uses: ./.github/actions/package/windows
+        with:
+          version: '1.0.1'
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: windows-x64
+          path: dist/*
+          if-no-files-found: error
 
-    environment: ${{ inputs.environment || '' }}
-
-    permissions:
-      contents: read
-      # Required for Azure Trusted Signing
-      id-token: write
-      # Required for vcpkg binary cache
-      packages: write
-
+  deb:
+    name: Native DEB (${{ matrix.distro }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-24.04
-            artifact-name: Linux
-            qt-version: 6.11.2
-
-          - os: ubuntu-24.04-arm
-            artifact-name: Linux-aarch64
-            qt-version: 6.11.2
-
-          - os: windows-2022
-            artifact-name: Windows-MinGW-w64
-            msystem: CLANG64
-            vcvars-arch: amd64_x86
-            qt-version: 6.11.2
-
-          - os: windows-2022
-            artifact-name: Windows-MSVC
-            # TODO(@getchoo): This is the default in setup-dependencies/windows. Why isn't it working?!?!
-            vcvars-arch: amd64
-            qt-version: 6.11.2
-
-          - os: windows-11-arm
-            artifact-name: Windows-MSVC-arm64
-            vcvars-arch: arm64
-            qt-version: 6.11.2
-
-          - os: macos-26
-            artifact-name: macOS
-            macosx-deployment-target: 13.0
-            qt-version: 6.11.2
-
-    runs-on: ${{ matrix.os }}
-
-    defaults:
-      run:
-        shell: ${{ matrix.msystem != '' && 'msys2 {0}' || 'bash' }}
-
-    env:
-      ARTIFACT_NAME: ${{ matrix.artifact-name }}-Qt6
-      BUILD_PLATFORM: official
-      BUILD_TYPE: ${{ inputs.build-type || 'Debug' }}
-      CMAKE_PRESET: ci
-
-      CMAKE_OSX_ARCHITECTURES: x86_64;arm64
-      MACOSX_DEPLOYMENT_TARGET: ${{ matrix.macosx-deployment-target }}
-
+          - distro: debian13
+            image: debian:13
+          - distro: ubuntu26.04
+            image: ubuntu:26.04
+          - distro: ubuntu26.10
+            image: ubuntu:26.10
     steps:
-      ##
-      # SETUP
-      ##
-
-      - name: Checkout
-        uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           submodules: true
-
-      - name: Setup dependencies
-        id: setup-dependencies
-        uses: $/.github/actions/setup-dependencies
-        with:
-          build-type: ${{ env.BUILD_TYPE }}
-          artifact-name: ${{ matrix.artifact-name }}
-          msystem: ${{ matrix.msystem }}
-          vcvars-arch: ${{ matrix.vcvars-arch }}
-          qt-version: ${{ matrix.qt-version }}
-
-      ##
-      # BUILD
-      ##
-
-      - name: Configure project
-        run: |
-          cmake --preset "$CMAKE_PRESET" -D VCPKG_HOST_TRIPLET="$VCPKG_TRIPLET" -D VCPKG_TARGET_TRIPLET="$VCPKG_TRIPLET"
-
-      - name: Run build
-        run: |
-          cmake --build --preset "$CMAKE_PRESET" --config "$BUILD_TYPE"
-
-      - name: Run tests
+          persist-credentials: false
+      - name: Build and test distribution package
         env:
-          MSYS2_PATH_TYPE: inherit
+          IMAGE: ${{ matrix.image }}
         run: |
-          ctest --preset "$CMAKE_PRESET" --build-config "$BUILD_TYPE"
-
-      ##
-      # PACKAGE
-      ##
-
-      - name: Get short version
-        id: short-version
-        shell: bash
-        run: |
-          echo "version=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
-
-      - name: Package (Linux)
-        if: ${{ runner.os == 'Linux' }}
-        uses: $/.github/actions/package/linux
-        with:
-          version: ${{ steps.short-version.outputs.version }}
-          build-type: ${{ steps.setup-dependencies.outputs.build-type }}
-          artifact-name: ${{ matrix.artifact-name }}
-          qt-version: ${{ steps.setup-dependencies.outputs.qt-version }}
-
-          gpg-private-key: ${{ secrets.GPG_PRIVATE_KEY }}
-          gpg-private-key-id: ${{ secrets.GPG_PRIVATE_KEY_ID }}
-
-      - name: Package (macOS)
-        if: ${{ runner.os == 'macOS' }}
-        uses: $/.github/actions/package/macos
-        with:
-          version: ${{ steps.short-version.outputs.version }}
-          build-type: ${{ steps.setup-dependencies.outputs.build-type }}
-          artifact-name: ${{ matrix.artifact-name }}
-
-          apple-codesign-cert: ${{ secrets.APPLE_CODESIGN_CERT }}
-          apple-codesign-password: ${{ secrets.APPLE_CODESIGN_PASSWORD }}
-          apple-codesign-id: ${{ secrets.APPLE_CODESIGN_ID }}
-          apple-notarize-apple-id: ${{ secrets.APPLE_NOTARIZE_APPLE_ID }}
-          apple-notarize-team-id: ${{ secrets.APPLE_NOTARIZE_TEAM_ID }}
-          apple-notarize-password: ${{ secrets.APPLE_NOTARIZE_PASSWORD }}
-          sparkle-ed25519-key: ${{ secrets.SPARKLE_ED25519_KEY }}
-
-      - name: Package (Windows)
-        if: ${{ runner.os == 'Windows' }}
-        uses: $/.github/actions/package/windows
+          docker run --rm -v "$PWD:/src" -w /src "$IMAGE" bash -e -o pipefail -c '
+            apt-get update
+            xargs -r apt-get install -y --no-install-recommends < packaging/deb/build-deps.txt
+            git config --global --add safe.directory /src
+            AERO_BUILD_JOBS=2 bash packaging/deb/build-deb.sh /src/dist
+          '
+      - name: Install in a clean container
         env:
-          CI_HAS_ACCESS_TO_AZURE: ${{ vars.CI_HAS_ACCESS_TO_AZURE || '' }}
+          IMAGE: ${{ matrix.image }}
+        run: |
+          docker run --rm -v "$PWD/dist:/dist:ro" "$IMAGE" bash -e -o pipefail -c '
+            apt-get update
+            apt-get install -y /dist/*.deb
+            test -x /usr/bin/aerolauncher
+            test -f /usr/share/AeroLauncher/NewLaunch.jar
+            test -f /usr/share/applications/org.aerolauncher.AeroLauncher.desktop
+            QT_QPA_PLATFORM=offscreen aerolauncher --version | grep -F 1.0.1
+          '
+      - uses: actions/upload-artifact@v7.0.2
         with:
-          version: ${{ steps.short-version.outputs.version }}
-          build-type: ${{ steps.setup-dependencies.outputs.build-type }}
-          artifact-name: ${{ matrix.artifact-name }}
-          msystem: ${{ matrix.msystem }}
+          name: ${{ matrix.distro }}
+          path: dist/aerolauncher_*_amd64.deb
+          if-no-files-found: error
 
-          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
-          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
-          azure-subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+  arch:
+    name: Native Arch Linux x86_64
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - name: Build and test native package
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src archlinux:base-devel bash -e -o pipefail -c '
+            pacman -Syu --noconfirm --needed $(bash packaging/arch/build-pkg.sh --print-deps)
+            useradd -m builder
+            runuser -u builder -- git config --global --add safe.directory /src
+            runuser -u builder -- bash /src/packaging/arch/build-pkg.sh /tmp/aero-arch-artifacts
+            mkdir -p /src/dist
+            cp /tmp/aero-arch-artifacts/aerolauncher-*-x86_64.pkg.tar.zst /src/dist/
+          '
+      - name: Install in a clean container
+        run: |
+          docker run --rm -v "$PWD/dist:/dist:ro" archlinux:base-devel bash -e -o pipefail -c '
+            pacman -Syu --noconfirm
+            pacman -U --noconfirm /dist/*.pkg.tar.zst
+            test -x /usr/bin/aerolauncher
+            test -f /usr/share/AeroLauncher/NewLaunch.jar
+            test -f /usr/share/applications/org.aerolauncher.AeroLauncher.desktop
+            QT_QPA_PLATFORM=offscreen aerolauncher --version | grep -F 1.0.1
+          '
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: archlinux
+          path: dist/aerolauncher-*-x86_64.pkg.tar.zst
+          if-no-files-found: error
+
+  nix:
+    name: NixOS x86_64
+    uses: ./.github/workflows/nix.yml

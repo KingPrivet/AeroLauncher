@@ -13,20 +13,14 @@
 
 #include "BaseInstance.h"
 #include "InstanceTask.h"
+#include "modplatform/modrinth/InstanceUpdatePlan.h"
 #include "minecraft/ModLoaderType.h"
 
 class Resource;
 
 class ModrinthCreationTask final : public InstanceTask {
     Q_OBJECT
-    struct File {
-        QString path;
-
-        QCryptographicHash::Algorithm hashAlgorithm;
-        QByteArray hash;
-        QQueue<QUrl> downloads;
-        bool required = true;
-    };
+    using File = Modrinth::PackFile;
 
    public:
     ModrinthCreationTask(const QString& stagingPath,
@@ -63,6 +57,7 @@ class ModrinthCreationTask final : public InstanceTask {
     QString m_managedId, m_managedVersionId, m_managedName;
 
     std::vector<File> m_files;
+    bool m_parsedManifest = false;
     Task::Ptr m_task;
 
     std::optional<BaseInstance*> m_oldInstance;

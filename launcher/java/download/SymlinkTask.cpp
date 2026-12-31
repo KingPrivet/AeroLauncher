@@ -19,6 +19,8 @@
 #include <QFileInfo>
 
 #include "FileSystem.h"
+#include "StringUtils.h"
+#include <filesystem>
 
 namespace Java {
 SymlinkTask::SymlinkTask(QString final_path) : m_path(final_path) {}
@@ -62,20 +64,23 @@ void SymlinkTask::executeTask()
 
     setStatus(tr("Collecting folders to symlink"));
     auto entries = QDir(folderToLink).entryInfoList(QDir::NoDotAndDotDot | QDir::AllEntries);
-    QList<FS::LinkPair> files;
     setProgress(0, entries.length());
+    const QDir root(m_path);
     for (auto& entry : entries) {
-        files.append({ entry.absoluteFilePath(), FS::PathCombine(m_path, entry.fileName()) });
+        const auto relative = StringUtils::toStdString(root.relativeFilePath(entry.absoluteFilePath()));
+        const auto destination = StringUtils::toStdString(root.absoluteFilePath(entry.fileName()));
+        std::error_code error;
+        if (entry.isDir())
+            std::filesystem::create_directory_symlink(relative, destination, error);
+        else
+            std::filesystem::create_symlink(relative, destination, error);
+        if (error) {
+            emitFailed(QString::fromStdString(error.message()));
+            return;
+        }
+        setProgress(m_progress + 1, m_progressTotal);
     }
-
-    setStatus(tr("Symlinking Java binary path"));
-    FS::create_link folderLink(files);
-    connect(&folderLink, &FS::create_link::fileLinked, this, [this](QString src, QString dst) { setProgress(m_progress + 1, m_progressTotal); });
-    if (!folderLink()) {
-        emitFailed(folderLink.getOSError().message().c_str());
-    } else {
-        emitSucceeded();
-    }
+    emitSucceeded();
 }
 
 }  // namespace Java

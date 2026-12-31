@@ -50,7 +50,10 @@ void ModrinthCreationTask::executeTask()
     BaseInstance* inst = nullptr;
     if (auto originalId = originalInstanceID(); !originalId.isEmpty()) {
         inst = instanceList->getInstanceById(originalId);
-        Q_ASSERT(inst);
+        if (!inst) {
+            emitFailed(tr("The instance to update is no longer available."));
+            return;
+        }
     } else {
         inst = instanceList->getInstanceByManagedName(originalName());
 
@@ -64,11 +67,6 @@ void ModrinthCreationTask::executeTask()
         }
     }
 
-    QString indexPath = FS::PathCombine(m_stagingPath, "modrinth.index.json");
-    if (!parseManifest(indexPath, m_files, true, false)) {
-        return;
-    }
-
     auto versionName = inst->getManagedPackVersionName();
     m_rootPath = QFileInfo(inst->gameRoot()).fileName();
     auto versionStr = !versionName.isEmpty() ? tr(" (version %1)").arg(versionName) : "";
@@ -76,6 +74,7 @@ void ModrinthCreationTask::executeTask()
     if (shouldConfirmUpdate()) {
         auto shouldUpdate = askIfShouldUpdate(m_parent, versionStr);
         if (shouldUpdate == ShouldUpdate::SkipUpdating) {
+            m_rootPath = QStringLiteral("minecraft");
             createInstance();
             return;
         }
@@ -85,6 +84,15 @@ void ModrinthCreationTask::executeTask()
         }
     }
 
+    if (inst->isRunning()) {
+        emitFailed(tr("Close the game before updating the instance."));
+        return;
+    }
+    const auto indexPath = FS::PathCombine(m_stagingPath, "modrinth.index.json");
+    if (!parseManifest(indexPath, m_files, true, false))
+        return;
+    m_parsedManifest = true;
+
     // Remove repeated files, we don't need to download them!
     QDir oldInstDir(inst->instanceRoot());
 
@@ -92,43 +100,11 @@ void ModrinthCreationTask::executeTask()
 
     QString oldIndexPath(FS::PathCombine(oldIndexFolder, "modrinth.index.json"));
     QFileInfo oldIndexFile(oldIndexPath);
+    std::vector<File> oldFiles;
+    const QDir oldMinecraftDir(inst->gameRoot());
     if (oldIndexFile.exists()) {
-        std::vector<File> oldFiles;
-        parseManifest(oldIndexPath, oldFiles, false, false);
-
-        // Let's remove all duplicated, identical resources!
-        for (auto filesIterator = m_files.begin(); filesIterator != m_files.end();) {
-            const auto& file = *filesIterator;
-            bool erased = false;
-
-            for (auto oldFilesIterator = oldFiles.begin(); oldFilesIterator != oldFiles.end();) {
-                const auto& oldFile = *oldFilesIterator;
-
-                if (oldFile.hash == file.hash) {
-                    qDebug() << "Removed file at" << file.path << "from list of downloads";
-                    filesIterator = m_files.erase(filesIterator);
-                    oldFilesIterator = oldFiles.erase(oldFilesIterator);
-                    erased = true;
-                    break;
-                }
-
-                ++oldFilesIterator;
-            }
-
-            if (!erased) {
-                ++filesIterator;
-            }
-        }
-
-        QDir oldMinecraftDir(inst->gameRoot());
-
-        // Some files were removed from the old version, and some will be downloaded in an updated version,
-        // so we're fine removing them!
-        if (!oldFiles.empty()) {
-            for (const auto& file : oldFiles) {
-                scheduleToDelete(m_parent, oldMinecraftDir, file.path, true);
-            }
-        }
+        if (!parseManifest(oldIndexPath, oldFiles, false, false))
+            return;
 
         // We will remove all the previous overrides, to prevent duplicate files!
         // TODO: Currently 'overrides' will always override the stuff on update. How do we preserve unchanged overrides?
@@ -155,6 +131,11 @@ void ModrinthCreationTask::executeTask()
         }
     }
 
+    auto plan = Modrinth::planUpdate(oldMinecraftDir, oldFiles, std::move(m_files));
+    m_files = std::move(plan.downloads);
+    for (const auto& path : plan.removals)
+        scheduleToDelete(m_parent, oldMinecraftDir, path);
+
     setOverride(true, inst->id());
     qDebug() << "Will override instance!";
 
@@ -170,14 +151,18 @@ void ModrinthCreationTask::createInstance()
     QString parentFolder(FS::PathCombine(m_stagingPath, "mrpack"));
 
     QString indexPath = FS::PathCombine(m_stagingPath, "modrinth.index.json");
-    if (m_files.empty() && !parseManifest(indexPath, m_files, true, true)) {
+    if (!m_parsedManifest && !parseManifest(indexPath, m_files, true, true)) {
         return;
     }
 
+    m_parsedManifest = true;
+
     // Keep index file in case we need it some other time (like when changing versions)
     QString newIndexPlace(FS::PathCombine(parentFolder, "modrinth.index.json"));
-    FS::ensureFilePathExists(newIndexPlace);
-    FS::move(indexPath, newIndexPlace);
+    if (!FS::move(indexPath, newIndexPlace)) {
+        emitFailed(tr("Could not save the new modpack index."));
+        return;
+    }
 
     auto mcPath = FS::PathCombine(m_stagingPath, m_rootPath);
 
@@ -211,6 +196,8 @@ void ModrinthCreationTask::createInstance()
         return;
     }
 
+    if (!seedStagedSettings(m_oldInstance.value_or(nullptr)))
+        return;
     QString configPath = FS::PathCombine(m_stagingPath, "instance.cfg");
     auto instanceSettings = std::make_unique<INISettingsObject>(configPath);
     m_newInstance = std::make_unique<MinecraftInstance>(m_globalSettings, std::move(instanceSettings), m_stagingPath);
@@ -231,15 +218,23 @@ void ModrinthCreationTask::createInstance()
         preferredLoader = loader.toString();
     }
 
-    if (m_instIcon != "default") {
+    if (!m_oldInstance && m_instIcon != "default") {
         m_newInstance->setIconKey(m_instIcon);
-    } else if (!m_managedId.isEmpty()) {
+    } else if (!m_oldInstance && !m_managedId.isEmpty()) {
         m_newInstance->setIconKey("modrinth");
     }
 
     setManagedPack(m_newInstance.get());
 
-    m_newInstance->setName(name());
+    if (auto* previous = m_oldInstance.value_or(nullptr)) {
+        const auto oldName = previous->name();
+        const auto oldVersion = previous->getManagedPackVersionName();
+        const bool updateName = !oldVersion.isEmpty() && oldName.contains(oldVersion) && oldName != name() &&
+                                askForChangingInstanceName(m_parent, oldName, name()) == InstanceNameChange::ShouldChange;
+        m_newInstance->setName(updateName ? name() : oldName);
+    } else {
+        m_newInstance->setName(name());
+    }
     m_newInstance->saveNow();
 
     auto downloadMods = makeShared<NetJob>(tr("Mod Download Modrinth"), APPLICATION->network());
@@ -426,15 +421,12 @@ bool ModrinthCreationTask::parseManifest(const QString& indexPath, std::vector<F
                 if (selectedMods.contains(file.path)) {
                     file.required = true;
                 } else {
-                    file.path += ".disabled";
+                    file.path = Modrinth::disabledPath(file.path);
                 }
                 files.push_back(file);
             }
         } else {
-            for (auto file : optionalFiles) {
-                file.path += ".disabled";
-                files.push_back(file);
-            }
+            files.insert(files.end(), optionalFiles.begin(), optionalFiles.end());
         }
     }
 
@@ -529,47 +521,6 @@ void ModrinthCreationTask::setManagedPack(BaseInstance* instance)
 
 void ModrinthCreationTask::finishInstall()
 {
-    // Update information of the already installed instance, if any.
-    if (m_oldInstance) {
-        setAbortable(false);
-        auto* inst = *m_oldInstance;
-
-        // Only change the name if it didn't use a custom name, so that the previous custom name
-        // is preserved, but if we're using the original one, we update the version string.
-        // NOTE: This needs to come before the setManagedPack call!
-        if (inst->name().contains(inst->getManagedPackVersionName()) && inst->name() != name()) {
-            if (askForChangingInstanceName(m_parent, inst->name(), name()) == InstanceNameChange::ShouldChange) {
-                inst->setName(name());
-            }
-        }
-
-        setManagedPack(*m_oldInstance);
-    }
-
-    if (shouldOverride()) {
-        bool deleteFailed = false;
-
-        setAbortable(false);
-        setStatus(tr("Removing old conflicting files..."));
-        qDebug() << "Removing old files";
-
-        for (const QString& path : m_filesToRemove) {
-            if (!QFile::exists(path)) {
-                continue;
-            }
-
-            qDebug() << "Removing" << path;
-
-            if (!QFile::remove(path)) {
-                qCritical() << "Could not remove" << path;
-                deleteFailed = true;
-            }
-        }
-
-        if (deleteFailed) {
-            emitFailed(tr("Failed to remove old conflicting files."));
-            return;
-        }
-    }
+    m_newInstance->saveNow();
     downloadFiles(m_newInstance.get());
 }

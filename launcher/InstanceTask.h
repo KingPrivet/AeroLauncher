@@ -6,6 +6,7 @@
 #include "tasks/Task.h"
 
 class MinecraftInstance;
+class BaseInstance;
 
 /* Helpers */
 enum class InstanceNameChange : std::uint8_t { ShouldChange, ShouldKeep };
@@ -40,6 +41,8 @@ class InstanceTask : public Task {
     bool shouldCopyTemplateDir() const { return m_copyTemplateDir; }
 
     QString originalInstanceID() const { return m_originalInstanceId; };
+    const QStringList& filesToRemove() const { return m_filesToRemove; }
+    bool keepExistingWorlds() const { return m_shouldDeleteSaves != ShouldDeleteSaves::Yes; }
 
     QString modifiedName() const;
     QString originalName() const;
@@ -51,6 +54,8 @@ class InstanceTask : public Task {
 
    protected:
     void setOverride(bool override, const QString& instanceIdToOverride = {});
+    void inheritUpdatePlan(const InstanceTask& child);
+    bool seedStagedSettings(const BaseInstance* previous);
 
     void scheduleToDelete(QWidget* parent, const QDir& dir, const QString& path, bool checkDisabled = false);
     void downloadFiles(MinecraftInstance* inst);

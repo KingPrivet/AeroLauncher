@@ -19,7 +19,10 @@
 
 #include <QTemporaryDir>
 #include <QTest>
+#include "FileSystem.h"
 #include "modplatform/ModIndex.h"
+#include "modplatform/flame/PackManifest.h"
+#include "modplatform/modrinth/InstanceUpdatePlan.h"
 
 #include <modplatform/packwiz/Packwiz.h>
 
@@ -56,6 +59,23 @@ class PackwizTest : public QObject {
         QCOMPARE(metadata.modId(), "kYq5qkSL");
     }
 
+    void invalid_update_does_not_remove_existing_index()
+    {
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        const QDir directory(temporary.path());
+        const auto slug = QStringLiteral("sample");
+        const auto indexPath = directory.filePath(QStringLiteral("sample.pw.toml"));
+        QVERIFY(FS::write(indexPath, QByteArray("existing metadata")));
+        Packwiz::V1::Mod incomplete;
+        incomplete.slug = slug;
+        incomplete.provider = ModPlatform::ResourceProvider::FLAME;
+        incomplete.projectId = 24;
+        incomplete.fileId = 0;
+        QVERIFY(!Packwiz::V1::updateModIndex(directory, incomplete));
+        QCOMPARE(FS::read(indexPath).value_or(QByteArray()), QByteArray("existing metadata"));
+    }
+
     void loadFromFile_Curseforge()
     {
         QString source = QFINDTESTDATA("testdata/Packwiz");
@@ -82,6 +102,122 @@ class PackwizTest : public QObject {
         QCOMPARE(metadata.provider, ModPlatform::ResourceProvider::FLAME);
         QCOMPARE(metadata.fileId, 3509043);
         QCOMPARE(metadata.projectId, 327154);
+    }
+    void modrinth_update_preserves_optional_state_and_move()
+    {
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        const QDir game(temporary.path());
+        const auto packFile = [](const QString& path, const QByteArray& contents, bool required = false) {
+            return Modrinth::PackFile{ path, QCryptographicHash::Sha512,
+                                       QCryptographicHash::hash(contents, QCryptographicHash::Sha512), {}, required };
+        };
+        QVERIFY(FS::write(game.filePath("mods/enabled.jar"), "keep"));
+        QVERIFY(FS::write(game.filePath("mods/disabled.jar.disabled"), "keep disabled"));
+        QVERIFY(FS::write(game.filePath("mods/renamed.jar.disabled"), "move"));
+        QVERIFY(FS::write(game.filePath("mods/removed.jar"), "remove"));
+        const std::vector old{ packFile("mods/enabled.jar", "keep"), packFile("mods/disabled.jar", "keep disabled"),
+                               packFile("mods/renamed.jar", "move"), packFile("mods/removed.jar", "remove"),
+                               packFile("mods/missing.jar", "missing") };
+        const std::vector next{ packFile("mods/enabled.jar", "keep"), packFile("mods/disabled.jar", "keep disabled"),
+                                packFile("mods/new-name.jar", "move"), packFile("mods/missing.jar", "missing") };
+        const auto plan = Modrinth::planUpdate(game, old, next);
+        QCOMPARE(plan.downloads.size(), std::size_t(2));
+        QCOMPARE(plan.downloads.at(0).path, QStringLiteral("mods/new-name.jar.disabled"));
+        QCOMPARE(plan.downloads.at(1).path, QStringLiteral("mods/missing.jar.disabled"));
+        QVERIFY(plan.removals.contains("mods/renamed.jar.disabled"));
+        QVERIFY(plan.removals.contains("mods/removed.jar"));
+        QVERIFY(!plan.removals.contains("mods/enabled.jar"));
+        QVERIFY(!plan.removals.contains("mods/disabled.jar.disabled"));
+        QVERIFY(!plan.removals.contains("mods/disabled.jar.disabled.disabled"));
+
+        const auto readded = Modrinth::planUpdate(game, {}, { packFile("mods/enabled.jar", "keep") });
+        QVERIFY(readded.downloads.empty());
+        QVERIFY(readded.removals.empty());
+        const auto changed = Modrinth::planUpdate(game, old, { packFile("mods/enabled.jar", "different") });
+        QCOMPARE(changed.downloads.size(), std::size_t(1));
+        QCOMPARE(changed.downloads.at(0).path, QStringLiteral("mods/enabled.jar"));
+    }
+
+    void modrinth_case_only_path_update()
+    {
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        const QDir game(temporary.path());
+        const auto hash = QCryptographicHash::hash("same contents", QCryptographicHash::Sha512);
+        const Modrinth::PackFile old{ "mods/Foo.jar", QCryptographicHash::Sha512, hash, {}, true };
+        const Modrinth::PackFile next{ "mods/foo.jar", QCryptographicHash::Sha512, hash, {}, true };
+        QVERIFY(FS::write(game.filePath(old.path), "same contents"));
+        const auto plan = Modrinth::planUpdate(game, { old }, { next });
+        if (QFileInfo::exists(game.filePath(next.path))) {
+            // Same on-disk file: do not schedule its deletion under old case.
+            QVERIFY(plan.downloads.empty());
+            QVERIFY(plan.removals.empty());
+        } else {
+            QCOMPARE(plan.downloads.size(), std::size_t(1));
+            QCOMPARE(plan.downloads.front().path, next.path);
+            QCOMPARE(plan.removals, QStringList{ old.path });
+        }
+    }
+
+    void modrinth_update_preserves_unmanaged_variants()
+    {
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        const QDir game(temporary.path());
+        const auto packFile = [](const QString& name, const QByteArray& contents) {
+            return Modrinth::PackFile{ name, QCryptographicHash::Sha512,
+                                       QCryptographicHash::hash(contents, QCryptographicHash::Sha512), {}, true };
+        };
+        QVERIFY(FS::write(game.filePath("mods/a.jar"), "managed"));
+        QVERIFY(FS::write(game.filePath("mods/a.jar.disabled"), "user copy"));
+        QVERIFY(FS::write(game.filePath("mods/b.jar.disabled"), "managed"));
+        QVERIFY(FS::write(game.filePath("mods/b.jar"), "user copy"));
+        QVERIFY(FS::write(game.filePath("mods/c.jar"), "user changed"));
+        const std::vector old{ packFile("mods/a.jar", "managed"), packFile("mods/b.jar", "managed"), packFile("mods/c.jar", "managed") };
+        const auto unchanged = Modrinth::planUpdate(game, old, { old[0], old[1] });
+        QVERIFY(unchanged.downloads.empty());
+        QVERIFY(unchanged.removals.empty());
+        const auto changed = Modrinth::planUpdate(game, old, { packFile("mods/a.jar", "updated"), packFile("mods/b.jar", "updated") });
+        QCOMPARE(changed.downloads.size(), std::size_t(2));
+        QCOMPARE(changed.downloads[0].path, QStringLiteral("mods/a.jar"));
+        QCOMPARE(changed.downloads[1].path, QStringLiteral("mods/b.jar.disabled"));
+        QVERIFY(changed.removals.contains("mods/a.jar"));
+        QVERIFY(changed.removals.contains("mods/b.jar.disabled"));
+        QVERIFY(!changed.removals.contains("mods/a.jar.disabled"));
+        QVERIFY(!changed.removals.contains("mods/b.jar"));
+        QVERIFY(!changed.removals.contains("mods/c.jar"));
+        const auto removed = Modrinth::planUpdate(game, old, {});
+        QCOMPARE(removed.removals, (QStringList{ "mods/a.jar", "mods/b.jar.disabled" }));
+    }
+
+    void curseforge_installed_lookup_uses_project_id()
+    {
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        const QDir game(temporary.path());
+        const QDir index(game.filePath("mods/.index"));
+        Packwiz::V1::Mod meta;
+        meta.slug = "sample";
+        meta.filename = "sample.jar";
+        meta.provider = ModPlatform::ResourceProvider::FLAME;
+        meta.projectId = 24;
+        meta.fileId = 901;
+        meta.lockUpdate = true;
+        meta.hashFormat = "sha1";
+        meta.hash = QString::fromLatin1(QCryptographicHash::hash("contents", QCryptographicHash::Sha1).toHex());
+        QVERIFY(Packwiz::V1::updateModIndex(index, meta));
+        QVERIFY(FS::write(game.filePath("mods/sample.jar.disabled"), "contents"));
+        Flame::File file;
+        file.projectId = 24;
+        file.fileId = 901;
+        file.required = false;
+        QVERIFY(Flame::matchesInstalledFile(game, file));
+        file.projectId = 901;  // intentionally confuse the two distinct IDs
+        QVERIFY(!Flame::matchesInstalledFile(game, file));
+        file.projectId = 24;
+        QVERIFY(FS::write(game.filePath("mods/sample.jar.disabled"), "changed"));
+        QVERIFY(!Flame::matchesInstalledFile(game, file));
     }
 };
 

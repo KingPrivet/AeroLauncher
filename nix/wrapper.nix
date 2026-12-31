@@ -1,5 +1,6 @@
 {
   addDriverRunpath,
+  aerolauncher-unwrapped,
   alsa-lib,
   flite,
   gamemode,
@@ -24,7 +25,6 @@
   openal,
   pciutils,
   pipewire,
-  prismlauncher-unwrapped,
   sdl3,
   stdenv,
   symlinkJoin,
@@ -33,37 +33,57 @@
   wayland,
   wrapGAppsHook3,
   xrandr,
-
   additionalLibs ? [ ],
   additionalPrograms ? [ ],
-  controllerSupport ? stdenv.hostPlatform.isLinux,
-  gamemodeSupport ? stdenv.hostPlatform.isLinux,
+  controllerSupport ? true,
+  gamemodeSupport ? true,
   jdks ? [
     jdk25
     jdk21
     jdk17
     jdk8
   ],
-  msaClientID ? null,
-  textToSpeechSupport ? stdenv.hostPlatform.isLinux,
+  textToSpeechSupport ? true,
 }:
 
-assert lib.assertMsg (
-  controllerSupport -> stdenv.hostPlatform.isLinux
-) "controllerSupport only has an effect on Linux.";
-
-assert lib.assertMsg (
-  textToSpeechSupport -> stdenv.hostPlatform.isLinux
-) "textToSpeechSupport only has an effect on Linux.";
-
 let
-  prismlauncher' = prismlauncher-unwrapped.override { inherit msaClientID; };
+  runtimeLibs = [
+    (lib.getLib stdenv.cc.cc)
+    glfw3-minecraft
+    openal
+    sdl3
+    alsa-lib
+    libjack2
+    libpulseaudio
+    pipewire
+    libGL
+    libX11
+    libXcursor
+    libXext
+    libXrandr
+    libXxf86vm
+    wayland
+    libdecor
+    udev
+    vulkan-loader
+  ]
+  ++ lib.optional textToSpeechSupport flite
+  ++ lib.optional gamemodeSupport gamemode.lib
+  ++ lib.optional controllerSupport libusb1
+  ++ additionalLibs;
+
+  runtimePrograms = [
+    mesa-demos
+    pciutils
+    xrandr
+  ]
+  ++ additionalPrograms;
 in
-
 symlinkJoin {
-  name = "prismlauncher-${prismlauncher'.version}";
+  name = "aerolauncher-${aerolauncher-unwrapped.version}";
+  inherit (aerolauncher-unwrapped) version meta;
 
-  paths = [ prismlauncher' ];
+  paths = [ aerolauncher-unwrapped ];
 
   nativeBuildInputs = [
     kdePackages.wrapQtAppsHook
@@ -74,80 +94,19 @@ symlinkJoin {
     kdePackages.qtbase
     kdePackages.qtimageformats
     kdePackages.qtsvg
-  ]
-  ++ lib.optional (
-    lib.versionAtLeast kdePackages.qtbase.version "6" && stdenv.hostPlatform.isLinux
-  ) kdePackages.qtwayland;
+    kdePackages.qtwayland
+  ];
 
   postBuild = ''
-    # Required for org.gtk.Settings.FileChooser
     gappsWrapperArgsHook
     qtWrapperArgs+=("''${gappsWrapperArgs[@]}")
-
     wrapQtAppsHook
   '';
 
-  qtWrapperArgs =
-    let
-      runtimeLibs = [
-        (lib.getLib stdenv.cc.cc)
-        ## native versions
-        glfw3-minecraft
-        openal
-        sdl3
-
-        ## openal
-        alsa-lib
-        libjack2
-        libpulseaudio
-        pipewire
-
-        ## glfw
-        libGL
-        libX11
-        libXcursor
-        libXext
-        libXrandr
-        libXxf86vm
-        wayland
-        libdecor
-
-        udev # oshi
-
-        vulkan-loader # VulkanMod's lwjgl
-      ]
-      ++ lib.optional textToSpeechSupport flite
-      ++ lib.optional gamemodeSupport gamemode.lib
-      ++ lib.optional controllerSupport libusb1
-      ++ additionalLibs;
-
-      runtimePrograms = [
-        mesa-demos
-        pciutils # need lspci
-        xrandr # needed for LWJGL [2.9.2, 3) https://github.com/LWJGL/lwjgl/issues/128
-      ]
-      ++ additionalPrograms;
-
-    in
-    [
-      "--set NIX_LAUNCHER_WRAPPER ${placeholder "out"}/bin/prismlauncher"
-      "--prefix PRISMLAUNCHER_JAVA_PATHS : ${lib.makeSearchPath "bin/java" jdks}"
-    ]
-    ++ lib.optionals stdenv.hostPlatform.isLinux [
-      "--set LD_LIBRARY_PATH ${addDriverRunpath.driverLink}/lib:${lib.makeLibraryPath runtimeLibs}"
-      "--prefix PATH : ${lib.makeBinPath runtimePrograms}"
-    ];
-
-  meta = {
-    inherit (prismlauncher'.meta)
-      description
-      longDescription
-      homepage
-      changelog
-      license
-      maintainers
-      mainProgram
-      platforms
-      ;
-  };
+  qtWrapperArgs = [
+    "--set NIX_LAUNCHER_WRAPPER ${placeholder "out"}/bin/aerolauncher"
+    "--set LD_LIBRARY_PATH ${addDriverRunpath.driverLink}/lib:${lib.makeLibraryPath runtimeLibs}"
+    "--prefix PATH : ${lib.makeBinPath runtimePrograms}"
+  ]
+  ++ lib.optional (jdks != [ ]) "--prefix AEROLAUNCHER_JAVA_PATHS : ${lib.makeSearchPath "bin/java" jdks}";
 }

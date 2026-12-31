@@ -74,18 +74,31 @@
 
 bool FlameCreationTask::abort()
 {
+    if (!isRunning())
+        return true;
     if (!canAbort()) {
         return false;
     }
+    if (m_cancelRequested)
+        return true;
 
-    if (m_processUpdateFileInfoJob) {
-        m_processUpdateFileInfoJob->abort();
-    }
-    if (m_filesJob) {
-        m_filesJob->abort();
-    }
-    if (m_modIdResolver) {
-        m_modIdResolver->abort();
+    // Exactly one of these stages runs at a time. Its terminal signal must
+    // arrive before the parent can release the staging directory.
+    Task::Ptr active;
+    if (m_processUpdateFileInfoJob && m_processUpdateFileInfoJob->isRunning())
+        active = m_processUpdateFileInfoJob;
+    else if (m_filesJob && m_filesJob->isRunning())
+        active = m_filesJob;
+    else if (m_modIdResolver && m_modIdResolver->isRunning())
+        active = m_modIdResolver;
+    if (active) {
+        if (!active->canAbort())
+            return false;
+        m_cancelRequested = true;
+        const bool accepted = active->abort();
+        if (!accepted)
+            m_cancelRequested = false;
+        return accepted;
     }
 
     return InstanceTask::abort();
@@ -93,13 +106,18 @@ bool FlameCreationTask::abort()
 
 void FlameCreationTask::executeTask()
 {
+    m_cancelRequested = false;
+    setAbortable(false);
     auto* instanceList = APPLICATION->instances();
 
     // FIXME: How to handle situations when there's more than one install already for a given modpack?
     BaseInstance* inst = nullptr;
     if (auto originalId = originalInstanceID(); !originalId.isEmpty()) {
         inst = instanceList->getInstanceById(originalId);
-        Q_ASSERT(inst);
+        if (!inst) {
+            emitFailed(tr("The instance to update is no longer available."));
+            return;
+        }
     } else {
         inst = instanceList->getInstanceByManagedName(originalName());
 
@@ -129,6 +147,7 @@ void FlameCreationTask::executeTask()
     if (shouldConfirmUpdate()) {
         auto shouldUpdate = askIfShouldUpdate(m_parent, versionStr);
         if (shouldUpdate == ShouldUpdate::SkipUpdating) {
+            m_rootPath = QStringLiteral("minecraft");
             createInstance();
             return;
         }
@@ -138,6 +157,10 @@ void FlameCreationTask::executeTask()
         }
     }
 
+    if (inst->isRunning()) {
+        emitFailed(tr("Close the game before updating the instance."));
+        return;
+    }
     const QDir oldInstDir(inst->instanceRoot());
 
     const QString oldIndexFolder(FS::PathCombine(oldInstDir.absolutePath(), "flame"));
@@ -174,6 +197,7 @@ void FlameCreationTask::executeTask()
         }
 
         auto oldFiles = oldPack.files;
+        const QDir gameDir(inst->gameRoot());
 
         auto& files = m_pack.files;
 
@@ -185,7 +209,7 @@ void FlameCreationTask::executeTask()
             auto oldFile = oldFiles.find(file.key());
             if (oldFile != oldFiles.end()) {
                 // We found a match, but is it a different version?
-                if (oldFile->fileId == file->fileId) {
+                if (oldFile->projectId == file->projectId && oldFile->fileId == file->fileId && Flame::matchesInstalledFile(gameDir, *file)) {
                     qDebug() << "Removed file at" << file->targetFolder << "with id" << file->fileId << "from list of downloads";
 
                     oldFiles.remove(file.key());
@@ -223,6 +247,13 @@ void FlameCreationTask::executeTask()
 
         connect(job.get(), &Task::succeeded, this,
                 [this, rawResponse, fileIds, oldInstDir, oldFiles, oldMinecraftDir, createInst]() mutable {
+                    if (!isRunning())
+                        return;
+                    if (m_cancelRequested) {
+                        emitAborted();
+                        return;
+                    }
+                    setAbortable(false);
                     // Parse the API response
                     auto process = [&] -> Result<> {
                         TRY_INTO(auto doc, Json::requireObject(*rawResponse).and_then([fileIds](const auto& v) -> Result<QJsonArray> {
@@ -252,7 +283,6 @@ void FlameCreationTask::executeTask()
                             scheduleToDelete(m_parent, oldMinecraftDir, relativePath, true);
                         }
 
-                        createInst();
                         return {};
                     };
 
@@ -263,12 +293,18 @@ void FlameCreationTask::executeTask()
 
                     createInst();
                 });
-        connect(job.get(), &Task::aborted, this, [warnUser] {
-            warnUser(tr("Failed to fetch the old files."),
-                     tr("We couldn't fetch the old files because the task was aborted. This may cause "
-                        "some of the files to be duplicated. Do you want to continue?"));
+        connect(job.get(), &Task::aborted, this, [this] {
+            if (isRunning())
+                emitAborted();
         });
-        connect(job.get(), &Task::failed, this, [warnUser](const QString& reason) {
+        connect(job.get(), &Task::failed, this, [this, warnUser](const QString& reason) {
+            if (!isRunning())
+                return;
+            if (m_cancelRequested) {
+                emitFailed(reason);
+                return;
+            }
+            setAbortable(false);
             warnUser(tr("Failed to fetch the old files."), tr("We couldn't fetch the old files because: %1. This may cause some of the "
                                                               "files to be duplicated. Do you want to continue?")
                                                                .arg(reason));
@@ -276,6 +312,8 @@ void FlameCreationTask::executeTask()
 
         m_processUpdateFileInfoJob = job;
         job->start();
+        if (isRunning() && job->isRunning())
+            setAbortable(true);
         return;
     }
     warnUser(tr("No index file."), tr("We couldn't find a suitable index file for the older version. This may cause some of the files to "
@@ -359,8 +397,10 @@ void FlameCreationTask::createInstance()
 
     // Keep index file in case we need it some other time (like when changing versions)
     const QString newIndexPlace(FS::PathCombine(parentFolder, "manifest.json"));
-    FS::ensureFilePathExists(newIndexPlace);
-    FS::move(indexPath, newIndexPlace);
+    if (!FS::move(indexPath, newIndexPlace)) {
+        emitFailed(tr("Could not save the new modpack manifest."));
+        return;
+    }
 
     if (!m_pack.overrides.isEmpty()) {
         const auto overridePath = FS::PathCombine(m_stagingPath, m_pack.overrides);
@@ -421,6 +461,8 @@ void FlameCreationTask::createInstance()
         }
     }
 
+    if (!seedStagedSettings(m_oldInstance.value_or(nullptr)))
+        return;
     QString configPath = FS::PathCombine(m_stagingPath, "instance.cfg");
     auto instanceSettings = std::make_unique<INISettingsObject>(configPath);
     m_newInstance = std::make_unique<MinecraftInstance>(m_globalSettings, std::move(instanceSettings), m_stagingPath);
@@ -511,9 +553,9 @@ void FlameCreationTask::continueCreateInstance(const QString& loaderVersion)
         m_newInstance->getPackProfile()->setComponentVersion(m_loaderUid, loaderVersion);
     }
 
-    if (m_instIcon != "default") {
+    if (!m_oldInstance && m_instIcon != "default") {
         m_newInstance->setIconKey(m_instIcon);
-    } else {
+    } else if (!m_oldInstance) {
         if (m_pack.name.contains("Direwolf20")) {
             m_newInstance->setIconKey("steve");
         } else if (m_pack.name.contains("FTB") || m_pack.name.contains("Feed The Beast")) {
@@ -560,24 +602,37 @@ void FlameCreationTask::continueCreateInstance(const QString& loaderVersion)
 
     setManagedPack(m_newInstance.get());
 
-    m_newInstance->setName(name());
+    m_newInstance->setName(m_oldInstance ? (*m_oldInstance)->name() : name());
 
     m_modIdResolver.reset(new Flame::FileResolvingTask(m_pack));
     connect(m_modIdResolver.get(), &Flame::FileResolvingTask::succeeded, this, &FlameCreationTask::idResolverSucceeded);
     connect(m_modIdResolver.get(), &Flame::FileResolvingTask::failed, this, [this](const QString& reason) {
         m_modIdResolver.reset();
-        emitFailed(tr("Unable to resolve mod IDs:\n") + reason);
+        if (isRunning())
+            emitFailed(tr("Unable to resolve mod IDs:\n") + reason);
     });
-    connect(m_modIdResolver.get(), &Flame::FileResolvingTask::aborted, this, &FlameCreationTask::emitAborted);
+    connect(m_modIdResolver.get(), &Flame::FileResolvingTask::aborted, this, [this] {
+        if (isRunning())
+            emitAborted();
+    });
     connect(m_modIdResolver.get(), &Flame::FileResolvingTask::progress, this, &FlameCreationTask::setProgress);
     connect(m_modIdResolver.get(), &Flame::FileResolvingTask::status, this, &FlameCreationTask::setStatus);
     connect(m_modIdResolver.get(), &Flame::FileResolvingTask::stepProgress, this, &FlameCreationTask::propagateStepProgress);
     connect(m_modIdResolver.get(), &Flame::FileResolvingTask::details, this, &FlameCreationTask::setDetails);
     m_modIdResolver->start();
+    if (isRunning() && m_modIdResolver && m_modIdResolver->isRunning())
+        setAbortable(true);
 }
 
 void FlameCreationTask::idResolverSucceeded()
 {
+    if (!isRunning())
+        return;
+    if (m_cancelRequested) {
+        emitAborted();
+        return;
+    }
+    setAbortable(false);
     auto results = m_modIdResolver->getResults().files;
 
     QStringList optionalFiles;
@@ -650,6 +705,8 @@ void FlameCreationTask::idResolverSucceeded()
 
 void FlameCreationTask::setupDownloadJob()
 {
+    if (!isRunning())
+        return;
     m_filesJob.reset(new NetJob(tr("Mod Download Flame"), APPLICATION->network()));
     auto results = m_modIdResolver->getResults().files;
 
@@ -678,13 +735,24 @@ void FlameCreationTask::setupDownloadJob()
         }
     }
 
-    connect(m_filesJob.get(), &NetJob::finished, this, [this]() {
+    connect(m_filesJob.get(), &NetJob::succeeded, this, [this]() {
         m_filesJob.reset();
-        validateOtherResources();
+        if (!isRunning())
+            return;
+        if (m_cancelRequested)
+            emitAborted();
+        else
+            validateOtherResources();
     });
     connect(m_filesJob.get(), &NetJob::failed, this, [this](QString reason) {
         m_filesJob.reset();
-        emitFailed(std::move(reason));
+        if (isRunning())
+            emitFailed(std::move(reason));
+    });
+    connect(m_filesJob.get(), &NetJob::aborted, this, [this] {
+        m_filesJob.reset();
+        if (isRunning())
+            emitAborted();
     });
     connect(m_filesJob.get(), &NetJob::progress, this, [this](qint64 current, qint64 total) {
         setDetails(tr("%1 out of %2 complete").arg(current).arg(total));
@@ -694,6 +762,8 @@ void FlameCreationTask::setupDownloadJob()
 
     setStatus(tr("Downloading mods..."));
     m_filesJob->start();
+    if (isRunning() && m_filesJob && m_filesJob->isRunning())
+        setAbortable(true);
 }
 
 /// @brief copy the matched blocked mods to the instance staging area
@@ -734,11 +804,13 @@ void FlameCreationTask::copyBlockedMods(const QList<BlockedMod>& blockedMods)
         setProgress(i, total);
     }
 
-    setAbortable(true);
 }
 
 void FlameCreationTask::validateOtherResources()
 {
+    if (!isRunning())
+        return;
+    setAbortable(false);
     qDebug() << "Validating whether other resources are in the right place";
     QStringList zipMods;
     bool hasDataPacks = false;
@@ -826,43 +898,24 @@ void FlameCreationTask::validateOtherResources()
         }
         task->addTask(makeShared<LocalResourceUpdateTask>(folder, file.pack, file.version, true));
     }
-    connect(task.get(), &Task::finished, this, &FlameCreationTask::finishInstall);
+    connect(task.get(), &Task::succeeded, this, &FlameCreationTask::finishInstall);
+    connect(task.get(), &Task::failed, this, &FlameCreationTask::emitFailed);
+    connect(task.get(), &Task::aborted, this, &FlameCreationTask::emitAborted);
     m_processUpdateFileInfoJob = task;
     task->start();
+    if (isRunning() && task->isRunning())
+        setAbortable(true);
 }
 
 void FlameCreationTask::finishInstall()
 {
-    // Update information of the already installed instance, if any.
-    if (m_oldInstance) {
-        setAbortable(false);
-        setManagedPack(m_oldInstance.value_or(nullptr));
+    if (!isRunning())
+        return;
+    if (m_cancelRequested) {
+        emitAborted();
+        return;
     }
-
-    if (shouldOverride()) {
-        bool deleteFailed = false;
-
-        setAbortable(false);
-        setStatus(tr("Removing old conflicting files..."));
-        qDebug() << "Removing old files";
-
-        for (const QString& path : m_filesToRemove) {
-            if (!QFile::exists(path)) {
-                continue;
-            }
-
-            qDebug() << "Removing" << path;
-
-            if (!QFile::remove(path)) {
-                qCritical() << "Could not remove" << path;
-                deleteFailed = true;
-            }
-        }
-
-        if (deleteFailed) {
-            emitFailed(tr("Failed to remove old conflicting files."));
-            return;
-        }
-    }
+    setAbortable(false);
+    m_newInstance->saveNow();
     downloadFiles(m_newInstance.get());
 }

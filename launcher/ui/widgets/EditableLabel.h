@@ -18,9 +18,8 @@
 #pragma once
 
 #include <QObject>
-#include <QPalette>
+#include <QLineEdit>
 #include <QString>
-#include <QTextEdit>
 #include <QWidget>
 
 class QEnterEvent;
@@ -39,8 +38,9 @@ class EditableLabel : public QWidget {
     void textChanged(const QString& text);
 
    private:
-    void updatePalette();
+    void updateDisplayText();
 
-    QTextEdit* m_edit;
-    QString m_oldText;
+    QLineEdit* m_edit;
+    QString m_text;
+    bool m_editing = false;
 };

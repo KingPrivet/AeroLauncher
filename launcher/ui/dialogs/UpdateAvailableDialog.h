@@ -41,7 +41,7 @@ class UpdateAvailableDialog : public QDialog {
                                    const QString& availableVersion,
                                    const QString& releaseNotes,
                                    QWidget* parent = 0);
-    ~UpdateAvailableDialog() = default;
+    ~UpdateAvailableDialog() override;
 
    private:
     Ui::UpdateAvailableDialog* ui;

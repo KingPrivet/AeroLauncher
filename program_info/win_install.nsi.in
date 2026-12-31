@@ -13,14 +13,14 @@ InstallDirRegKey HKCU "Software\@Launcher_CommonName@" "InstallDir"
 RequestExecutionLevel user
 OutFile "../@Launcher_CommonName@-Setup.exe"
 
-!define MUI_ICON "../@Launcher_Branding_ICO@"
-!define MUI_UNICON "../@Launcher_Branding_ICO@"
-!define MUI_WELCOMEFINISHPAGE_BITMAP "aero_nsis_welcome.bmp"
-!define MUI_UNWELCOMEFINISHPAGE_BITMAP "aero_nsis_welcome.bmp"
+!define MUI_ICON "@CMAKE_CURRENT_SOURCE_DIR@/@Launcher_APP_BINARY_NAME@.ico"
+!define MUI_UNICON "@CMAKE_CURRENT_SOURCE_DIR@/@Launcher_APP_BINARY_NAME@.ico"
+!define MUI_WELCOMEFINISHPAGE_BITMAP "@CMAKE_CURRENT_SOURCE_DIR@/aero_nsis_welcome.bmp"
+!define MUI_UNWELCOMEFINISHPAGE_BITMAP "@CMAKE_CURRENT_SOURCE_DIR@/aero_nsis_welcome.bmp"
 !define MUI_HEADERIMAGE
 !define MUI_HEADERIMAGE_RIGHT
-!define MUI_HEADERIMAGE_BITMAP "aero_nsis_header.bmp"
-!define MUI_HEADERIMAGE_UNBITMAP "aero_nsis_header.bmp"
+!define MUI_HEADERIMAGE_BITMAP "@CMAKE_CURRENT_SOURCE_DIR@/aero_nsis_header.bmp"
+!define MUI_HEADERIMAGE_UNBITMAP "@CMAKE_CURRENT_SOURCE_DIR@/aero_nsis_header.bmp"
 
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\@Launcher_CommonName@"
 
@@ -121,17 +121,6 @@ VIAddVersionKey /LANG=${LANG_ENGLISH} "FileDescription" "@Launcher_DisplayName@ 
 VIAddVersionKey /LANG=${LANG_ENGLISH} "LegalCopyright" "@Launcher_Copyright@"
 VIAddVersionKey /LANG=${LANG_ENGLISH} "FileVersion" "@Launcher_VERSION_NAME4@"
 VIAddVersionKey /LANG=${LANG_ENGLISH} "ProductVersion" "@Launcher_VERSION_NAME4@"
-
-;--------------------------------
-; Conditional comp with file exist
-
-!macro CompileTimeIfFileExist path define
-!tempfile tmpinc
-!system 'IF EXIST "${path}" echo !define ${define} > "${tmpinc}"'
-!include "${tmpinc}"
-!delfile "${tmpinc}"
-!undef tmpinc
-!macroend
 
 ;--------------------------------
 ; Shell Associate Macros
@@ -292,6 +281,24 @@ VIAddVersionKey /LANG=${LANG_ENGLISH} "ProductVersion" "@Launcher_VERSION_NAME4@
 
 
 ;------------------------------------------
+!macro RemoveAeroProtocolCommand SCHEME DIRECTORY
+  ReadRegStr $R2 HKCU "Software\Classes\${SCHEME}\shell\open\command" ""
+  ${If} $R2 == '"${DIRECTORY}\@Launcher_APP_BINARY_NAME@.exe" "%1"'
+    DeleteRegValue HKCU "Software\Classes\${SCHEME}\shell\open\command" ""
+    DeleteRegKey /IfEmpty HKCU "Software\Classes\${SCHEME}\shell\open\command"
+    DeleteRegKey /IfEmpty HKCU "Software\Classes\${SCHEME}\shell\open"
+    DeleteRegKey /IfEmpty HKCU "Software\Classes\${SCHEME}\shell"
+  ${EndIf}
+!macroend
+
+!macro CleanupLegacyProtocols DIRECTORY
+  !insertmacro RemoveAeroProtocolCommand "curseforge" "${DIRECTORY}"
+  !insertmacro RemoveAeroProtocolCommand "modrinth" "${DIRECTORY}"
+  !insertmacro RemoveAeroProtocolCommand "prismlauncher" "${DIRECTORY}"
+  !insertmacro RemoveAeroProtocolCommand "@Launcher_APP_BINARY_NAME@" "${DIRECTORY}"
+!macroend
+
+;------------------------------------------
 ; Uninstall Previous install
 
 !macro RunUninstall exitcode uninstcommand
@@ -340,6 +347,7 @@ FunctionEnd
 
 ; The "" makes the section hidden.
 Section "" UninstallPrevious
+  ReadRegStr $R3 HKCU "Software\@Launcher_CommonName@" "InstallDir"
 
   ReadRegStr $0 HKCU "${UNINST_KEY}" "QuietUninstallString"
   ${If} $0 == ""
@@ -353,25 +361,13 @@ Section "" UninstallPrevious
               Abort
       ${EndIf}
   ${EndIf}
+  ${If} $R3 != ""
+    !insertmacro CleanupLegacyProtocols "$R3"
+  ${EndIf}
 
 SectionEnd
 
 ;------------------------------------
-; include nice plugins
-
-; NScurl - curl in NSIS
-; used for MSVS redist download
-; extract to ../NSISPlugins/NScurl
-; https://github.com/negrutiu/nsis-nscurl/releases/latest/download/NScurl.zip
-!insertmacro CompileTimeIfFileExist "../NSISPlugins/NScurl/Plugins/" haveNScurl
-!ifdef haveNScurl
-!AddPluginDir /x86-unicode     "../NSISPlugins/NScurl/Plugins/x86-unicode"
-!AddPluginDir /x86-ansi        "../NSISPlugins/NScurl/Plugins/x86-ansi"
-!AddPluginDir /amd64-unicode   "../NSISPlugins/NScurl/Plugins/amd64-unicode"
-!endif
-
-;------------------------------------
-
 ; The stuff to install
 Section "@Launcher_DisplayName@"
 
@@ -397,21 +393,19 @@ Section "@Launcher_DisplayName@"
   ; Write the installation path into the registry
   WriteRegStr HKCU Software\@Launcher_CommonName@ "InstallDir" "$INSTDIR"
 
-  ; Write the URL Handler into registry for curseforge
-  WriteRegStr HKCU Software\Classes\curseforge "URL Protocol" ""
-  WriteRegStr HKCU Software\Classes\curseforge\shell\open\command "" '"$INSTDIR\@Launcher_APP_BINARY_NAME@.exe" "%1"'
-
-  ; Write the URL Handler into registry for modrinth
-  WriteRegStr HKCU Software\Classes\modrinth "URL Protocol" ""
-  WriteRegStr HKCU Software\Classes\modrinth\shell\open\command "" '"$INSTDIR\@Launcher_APP_BINARY_NAME@.exe" "%1"'
-
-  ; Write the URL Handler into registry for prismlauncher
-  WriteRegStr HKCU Software\Classes\@Launcher_APP_BINARY_NAME@ "URL Protocol" ""
-  WriteRegStr HKCU Software\Classes\@Launcher_APP_BINARY_NAME@\shell\open\command "" '"$INSTDIR\@Launcher_APP_BINARY_NAME@.exe" "%1"'
-
-  ; Write the URL Handler into registry for prismlauncher import
-  WriteRegStr HKCU Software\Classes\prismlauncher "URL Protocol" ""
-  WriteRegStr HKCU Software\Classes\prismlauncher\shell\open\command "" '"$INSTDIR\@Launcher_APP_BINARY_NAME@.exe" "%1"'
+  ; Aero only owns its own URI scheme. Never override another application.
+  !insertmacro CleanupLegacyProtocols "$INSTDIR"
+  ClearErrors
+  ReadRegStr $R2 HKCU "Software\Classes\@Launcher_APP_BINARY_NAME@\shell\open\command" ""
+  ${If} ${Errors}
+    ClearErrors
+    ReadRegStr $R2 HKLM "Software\Classes\@Launcher_APP_BINARY_NAME@\shell\open\command" ""
+  ${EndIf}
+  ${If} ${Errors}
+    WriteRegStr HKCU "Software\Classes\@Launcher_APP_BINARY_NAME@" "URL Protocol" ""
+    WriteRegStr HKCU "Software\Classes\@Launcher_APP_BINARY_NAME@\shell\open\command" "" '"$INSTDIR\@Launcher_APP_BINARY_NAME@.exe" "%1"'
+  ${EndIf}
+  !insertmacro NotifyShell_AssocChanged
 
   ; Write the uninstall keys for Windows
   ; https://learn.microsoft.com/en-us/windows/win32/msi/uninstall-registry-key
@@ -438,8 +432,6 @@ Section "@Launcher_DisplayName@"
 
 SectionEnd
 
-@Launcher_MSVC_Redist_NSIS_Section@
-
 Section "Start Menu Shortcut" SM_SHORTCUTS
 
   CreateShortcut "$SMPROGRAMS\@Launcher_DisplayName@.lnk" "$INSTDIR\@Launcher_APP_BINARY_NAME@.exe" "" "$INSTDIR\@Launcher_APP_BINARY_NAME@.exe" 0
@@ -462,9 +454,9 @@ SectionEnd
 
 Section /o "Shell Association (Open-With dialog)" SHELL_ASSOC
 
-  !insertmacro APP_SETUP `${APPDESCRIPTION}` `${APPICON}` `${APPID}` `${APPCMDTEXT}` `${APPEXE}` `${APPCMDTEXT}` '$INSTDIR\${APPEXE} -I "%1"'
+  !insertmacro APP_SETUP `${APPDESCRIPTION}` `${APPICON}` `${APPID}` `${APPCMDTEXT}` `${APPEXE}` `${APPCMDTEXT}` '"$INSTDIR\${APPEXE}" -I "%1"'
 
-  !insertmacro APP_ASSOCIATE_DEFAULT ".mrpack" `${APPID}` `${APPEXE}` true
+  !insertmacro APP_ASSOCIATE_DEFAULT ".mrpack" `${APPID}` `${APPEXE}` false
   !insertmacro APP_ASSOCIATE ".zip" `${APPID}` `${APPEXE}` false
 
   !insertmacro NotifyShell_AssocChanged
@@ -477,6 +469,8 @@ SectionEnd
 
 Section "Uninstall"
 
+  !insertmacro CleanupLegacyProtocols "$INSTDIR"
+
   nsExec::Exec /TIMEOUT=2000 'TaskKill /IM @Launcher_APP_BINARY_NAME@.exe /F'
 
   DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\@Launcher_CommonName@"
@@ -486,6 +480,7 @@ Section "Uninstall"
   Delete $INSTDIR\@Launcher_APP_BINARY_NAME@_filelink.exe
   Delete $INSTDIR\@Launcher_APP_BINARY_NAME@_updater.exe
   Delete $INSTDIR\qt.conf
+  Delete $INSTDIR\qtlogging.ini
   Delete $INSTDIR\*.dll
 
   Delete $INSTDIR\uninstall.exe

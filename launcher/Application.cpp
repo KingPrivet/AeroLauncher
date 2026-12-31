@@ -99,6 +99,8 @@
 #include <QLibraryInfo>
 #include <QList>
 #include <QNetworkAccessManager>
+#include <QSaveFile>
+#include <QTimer>
 #include <QStringList>
 #include <QStringLiteral>
 #include <QStyle>
@@ -165,6 +167,7 @@
 #include "console/Console.h"
 
 static const QLatin1String g_liveCheckFile("live.check");
+static const QLatin1String g_mainReadyFile("main.ready");
 
 static bool isANSIColorConsole;
 
@@ -321,7 +324,7 @@ Application::Application(int& argc, char** argv) : QApplication(argc, argv)
           { { "w", "world" }, "Join the specified world on launch (only valid in combination with --launch)", "world" },
           { { "a", "profile" }, "Use the account specified by its profile name (only valid in combination with --launch)", "profile" },
           { { "o", "offline" }, "Launch offline, with given player name (only valid in combination with --launch)", "offline" },
-          { "alive", "Write a small '" + g_liveCheckFile + "' file after the launcher starts" },
+          { "alive", "Write a small '" + g_liveCheckFile + "' file on startup and main.ready when the main window is ready" },
           { "show-window", "Show the main launcher window (useful in combination with --launch)" },
           { { "I", "import" }, "Import instance or resource from specified local path or URL", "url" },
           { "show", "Opens the window for the specified instance (by instance ID)", "show" } });
@@ -625,6 +628,7 @@ Application::Application(int& argc, char** argv) : QApplication(argc, argv)
     }
 
     if (m_liveCheck) {
+        QFile::remove(g_mainReadyFile);
         QFile check(g_liveCheckFile);
         if (check.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
             auto payload = appID.toString().toUtf8();
@@ -1263,7 +1267,6 @@ bool Application::createSetupWizard()
     bool themeInterventionRequired = !validWidgets || !validIcons;
     bool wizardRequired = javaRequired || languageRequired || pasteInterventionRequired || themeInterventionRequired || askjava || login;
     if (wizardRequired) {
-        const bool darkMode = QGuiApplication::styleHints()->colorScheme() == Qt::ColorScheme::Dark;
         // set default theme after going into theme wizard
         if (!validIcons) {
             settings()->set("IconTheme", QStringLiteral("pe_colored"));
@@ -1418,6 +1421,23 @@ void Application::performMainStartupAction()
     if (!m_urlsToImport.isEmpty()) {
         qDebug() << "<> Importing from url:" << m_urlsToImport;
         m_mainWindow->processURLs(m_urlsToImport);
+    }
+
+    // The early liveness marker intentionally retains its original meaning.
+    // The readiness marker requires a main window and a running GUI event loop.
+    if (m_liveCheck && m_mainWindow) {
+        QTimer::singleShot(100, m_mainWindow, [this]() {
+            if (!m_mainWindow || !m_mainWindow->isVisible() || !m_mainWindow->windowHandle())
+                return;
+            QSaveFile ready(FS::PathCombine(m_dataPath, g_mainReadyFile));
+            const auto payload = QStringLiteral("title=%1\nversion=%2\ntheme=%3\nstylesheet=%4\n")
+                                     .arg(m_mainWindow->windowTitle(), BuildConfig.versionString(),
+                                          settings()->get("ApplicationTheme").toString(),
+                                          styleSheet().isEmpty() ? QStringLiteral("no") : QStringLiteral("yes"))
+                                     .toUtf8();
+            if (!ready.open(QIODevice::WriteOnly) || ready.write(payload) != payload.size() || !ready.commit())
+                qWarning() << "Could not write" << g_mainReadyFile << ready.errorString();
+        });
     }
 }
 

@@ -184,7 +184,7 @@ void InstanceImportTask::processZipPack()
     auto zipTask = makeShared<MMCZip::ExtractZipTask>(m_archivePath, extractDir, root);
 
     auto progressStep = std::make_shared<TaskStepProgress>();
-    connect(zipTask.get(), &Task::finished, this, [this, progressStep] {
+    connect(zipTask.get(), &Task::succeeded, this, [this, progressStep] {
         progressStep->state = TaskStepState::Succeeded;
         stepProgress(*progressStep);
     });
@@ -320,7 +320,7 @@ void InstanceImportTask::processFlame()
     auto weak = instCreationTask.toWeakRef();
     connect(instCreationTask.get(), &Task::succeeded, this, [this, weak] {
         if (auto sp = weak.lock()) {
-            setOverride(sp->shouldOverride(), sp->originalInstanceID());
+            inheritUpdatePlan(*sp);
         }
         emitSucceeded();
     });
@@ -426,7 +426,7 @@ void InstanceImportTask::processModrinth()
     auto weak = instCreationTask.toWeakRef();
     connect(instCreationTask.get(), &Task::succeeded, this, [this, weak] {
         if (auto sp = weak.lock()) {
-            setOverride(sp->shouldOverride(), sp->originalInstanceID());
+            inheritUpdatePlan(*sp);
         }
         emitSucceeded();
     });

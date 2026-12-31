@@ -1,5 +1,35 @@
 #include "PackManifest.h"
 #include "Json.h"
+#include <QFileInfo>
+#include "minecraft/mod/MetadataHandler.h"
+#include "modplatform/helpers/HashUtils.h"
+
+bool Flame::matchesInstalledFile(const QDir& gameDir, const File& expected)
+{
+    // Manifest files are keyed by file ID. Packwiz metadata is keyed by project ID.
+    if (expected.targetFolder != QStringLiteral("mods"))
+        return false;
+    QVariant projectId = expected.projectId;
+    const auto metadata = Metadata::get(QDir(gameDir.filePath(QStringLiteral("mods/.index"))), projectId);
+    auto filename = metadata.filename;
+    const auto disabledSuffix = QStringLiteral(".disabled");
+    if (filename.endsWith(disabledSuffix))
+        filename.chop(disabledSuffix.size());
+    if (!metadata.isValid() || metadata.provider != ModPlatform::ResourceProvider::FLAME ||
+        metadata.projectId.toInt() != expected.projectId || metadata.fileId.toInt() != expected.fileId ||
+        filename.isEmpty() || QFileInfo(filename).fileName() != filename)
+        return false;
+    const auto enabled = gameDir.filePath(QStringLiteral("mods/") + filename);
+    const auto disabled = enabled + disabledSuffix;
+    const bool hasEnabled = QFileInfo(enabled).isFile();
+    const bool hasDisabled = QFileInfo(disabled).isFile();
+    if (hasEnabled == hasDisabled)
+        return false;
+    const auto type = Hashing::algorithmFromString(metadata.hashFormat);
+    if (metadata.hash.isEmpty() || type == Hashing::Algorithm::Unknown)
+        return true;
+    return Hashing::hash(hasEnabled ? enabled : disabled, type).compare(metadata.hash, Qt::CaseInsensitive) == 0;
+}
 
 namespace {
 Result<> loadFileV1(Flame::File& f, const QJsonObject& file)

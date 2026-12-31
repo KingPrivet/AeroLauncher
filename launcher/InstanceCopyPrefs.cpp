@@ -23,7 +23,7 @@ QString InstanceCopyPrefs::getSelectedFiltersAsRegex(const QStringList& addition
         filters << "saves";
 
     if (!copyGameOptions)
-        filters << "options.txt";
+        filters << R"(options\.txt)";
 
     if (!copyResourcePacks)
         filters << "resourcepacks"
@@ -33,8 +33,8 @@ QString InstanceCopyPrefs::getSelectedFiltersAsRegex(const QStringList& addition
         filters << "shaderpacks";
 
     if (!copyServers)
-        filters << "servers.dat"
-                << "servers.dat_old"
+        filters << R"(servers\.dat)"
+                << R"(servers\.dat_old)"
                 << "server-resource-packs";
 
     if (!copyMods)
@@ -51,9 +51,7 @@ QString InstanceCopyPrefs::getSelectedFiltersAsRegex(const QStringList& addition
 
     // If we have any filters to add, join them as a single regex string to return:
     if (!filters.isEmpty()) {
-        const QString MC_ROOT = "[.]?minecraft/";
-        // Ensure first filter starts with root, then join other filters with OR regex before root (ex: ".minecraft/saves|.minecraft/mods"):
-        return MC_ROOT + filters.join("|" + MC_ROOT);
+        return "^[.]?minecraft/(?:" + filters.join("|") + ")(?:/|$)";
     }
 
     return {};

@@ -35,6 +35,7 @@
 
 #pragma once
 
+#include <QDir>
 #include <QJsonObject>
 #include <QList>
 #include <QMap>
@@ -84,4 +85,5 @@ struct Manifest {
 };
 
 Result<> loadManifest(Flame::Manifest& m, const QString& filepath);
+bool matchesInstalledFile(const QDir& gameDir, const File& expected);
 }  // namespace Flame

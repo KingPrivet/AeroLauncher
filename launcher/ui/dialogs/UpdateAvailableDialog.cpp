@@ -61,3 +61,8 @@ UpdateAvailableDialog::UpdateAvailableDialog(const QString& currentVersion,
         done(ResultCode::Install);
     });
 }
+
+UpdateAvailableDialog::~UpdateAvailableDialog()
+{
+    delete ui;
+}

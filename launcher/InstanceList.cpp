@@ -1015,7 +1015,7 @@ class InstanceStaging : public Task {
    private slots:
     void childSucceeded()
     {
-        if (m_child->shouldCopyTemplateDir()) {
+        if (m_child->shouldCopyTemplateDir() && !m_child->shouldOverride()) {
             QString templateDir = APPLICATION->settings()->get("TemplateDir").toString();
             if (!templateDir.isEmpty() && QDir(templateDir).exists()) {
                 qDebug() << "trying to copy instance template directory";
@@ -1037,15 +1037,17 @@ class InstanceStaging : public Task {
     void commitWithRetry()
     {
         const unsigned sleepTime = m_backoff();
-        if (m_parent->commitStagedInstance(m_stagingPath, *m_child, m_child->group())) {
+        auto committed = m_parent->commitStagedInstance(m_stagingPath, *m_child, m_child->group());
+        if (committed) {
             m_backoffTimer.stop();
             emitSucceeded();
             return;
         }
         // we actually failed, retry?
-        if (sleepTime == m_maxBackoff) {
+        if (m_child->shouldOverride() || sleepTime == m_maxBackoff) {
             m_backoffTimer.stop();
-            emitFailed(tr("Failed to commit instance, even after multiple retries. It is being blocked by something."));
+            FS::deletePath(m_stagingPath);
+            emitFailed(committed.error());
             return;
         }
         qDebug() << "Failed to commit instance" << m_child->name() << "Initiating backoff:" << sleepTime;
@@ -1117,7 +1119,7 @@ QString InstanceList::getStagedInstancePath(const QString& targetDir)
     return result;
 }
 
-bool InstanceList::commitStagedInstance(const QString& path, const InstanceTask& instanceTask, QString groupName)
+Result<> InstanceList::commitStagedInstance(const QString& path, const InstanceTask& instanceTask, QString groupName)
 {
     if (groupName.isEmpty() && !groupName.isNull()) {
         groupName = QString();
@@ -1130,10 +1132,12 @@ bool InstanceList::commitStagedInstance(const QString& path, const InstanceTask&
     QString targetDir = instanceTask.targetDir();
     if (shouldOverride) {
         targetDir = rootDirOf(instanceTask.originalInstanceID());
+        if (targetDir.isEmpty())
+            return std::unexpected(tr("The instance to update is no longer available."));
     }
     if (!targetDir.isEmpty() && !m_instDirs.contains(targetDir)) {
         qCritical() << "Target directory" << targetDir << "for instance is no longer configured or accessible";
-        return false;
+        return std::unexpected(tr("The target instance directory is no longer accessible."));
     }
     if (targetDir.isEmpty()) {
         targetDir = primaryDir();
@@ -1145,21 +1149,28 @@ bool InstanceList::commitStagedInstance(const QString& path, const InstanceTask&
         instID = FS::DirNameFromString(instanceTask.modifiedName(), m_instDirs);
     }
 
-    Q_ASSERT(!instID.isEmpty());
+    if (instID.isEmpty())
+        return std::unexpected(tr("Could not determine the name of the instance folder."));
 
     {
         WatchLock lock(m_watcher, targetDir);
         QString destination = FS::PathCombine(targetDir, instID);
 
         if (shouldOverride) {
-            if (!FS::overrideFolder(destination, path)) {
-                qWarning() << "Failed to override" << path << "to" << destination;
-                return false;
-            }
+            auto* previous = getInstanceById(instID);
+            if (!previous || previous->isRunning())
+                return std::unexpected(tr("Close the game before updating the instance."));
+            previous->saveNow();
+            auto result = FS::applyStagedUpdate(path, destination, instanceTask.filesToRemove(), instanceTask.keepExistingWorlds());
+            if (!result)
+                return result;
+            if (!previous->reloadSettings())
+                qWarning() << "Could not reload settings after updating" << instID;
+            FS::deletePath(path);
         } else {
             if (!FS::move(path, destination)) {
                 qWarning() << "Failed to move" << path << "to" << destination;
-                return false;
+                return std::unexpected(tr("Could not move the staged instance to %1.").arg(destination));
             }
 
             m_instanceGroupIndex[instID] = groupName;
@@ -1174,7 +1185,7 @@ bool InstanceList::commitStagedInstance(const QString& path, const InstanceTask&
     }
 
     saveGroupList();
-    return true;
+    return {};
 }
 
 int64_t InstanceList::getTotalPlayTime()

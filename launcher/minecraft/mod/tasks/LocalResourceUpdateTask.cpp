@@ -32,27 +32,26 @@ LocalResourceUpdateTask::LocalResourceUpdateTask(const QDir& indexDir,
                                                  bool lockUpdate)
     : m_indexDir(indexDir), m_project(std::move(project)), m_version(std::move(version)), m_lockUpdate(lockUpdate)
 {
+}
+
+void LocalResourceUpdateTask::executeTask()
+{
+    setStatus(tr("Updating index for resource:\n%1").arg(m_project.name));
     // Ensure a '.index' folder exists in the mods folder, and create it if it does not
-    if (!FS::ensureFolderPathExists(indexDir.path())) {
-        emitFailed(QString("Unable to create index directory at %1!").arg(indexDir.absolutePath()));
+    if (!FS::ensureFolderPathExists(m_indexDir.path())) {
+        emitFailed(QString("Unable to create index directory at %1!").arg(m_indexDir.absolutePath()));
         return;
     }
 
 #ifdef Q_OS_WIN32
-    std::wstring wpath = indexDir.path().toStdWString();
-    if (indexDir.dirName().startsWith('.')) {
+    std::wstring wpath = m_indexDir.path().toStdWString();
+    if (m_indexDir.dirName().startsWith('.')) {
         SetFileAttributesW(wpath.c_str(), FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED);
     } else {
         // fix shaderpacks folder being hidden by Prism Launcher 10.0.1
         SetFileAttributesW(wpath.c_str(), FILE_ATTRIBUTE_NORMAL);
     }
 #endif
-}
-
-void LocalResourceUpdateTask::executeTask()
-{
-    setStatus(tr("Updating index for resource:\n%1").arg(m_project.name));
-
     auto oldMetadata = Metadata::get(m_indexDir, m_project.addonId);
     if (oldMetadata.isValid()) {
         emit hasOldResource(oldMetadata.name, oldMetadata.filename);
@@ -64,8 +63,10 @@ void LocalResourceUpdateTask::executeTask()
     auto pwMod = Metadata::create(m_indexDir, m_project, m_version);
     if (pwMod.isValid()) {
         pwMod.lockUpdate = m_lockUpdate;
-        Metadata::update(m_indexDir, pwMod);
-        emitSucceeded();
+        if (auto result = Metadata::update(m_indexDir, pwMod); result)
+            emitSucceeded();
+        else
+            emitFailed(result.error());
     } else {
         qCritical() << "Tried to update an invalid resource!";
         emitFailed(tr("Invalid metadata"));

@@ -81,7 +81,7 @@ void ArchiveDownloadTask::extractJava(QString input)
     m_task = makeShared<MMCZip::ExtractZipTask>(input, m_final_path, firstFolderParts.value(0));
 
     auto progressStep = std::make_shared<TaskStepProgress>();
-    connect(m_task.get(), &Task::finished, this, [this, progressStep] {
+    connect(m_task.get(), &Task::succeeded, this, [this, progressStep] {
         progressStep->state = TaskStepState::Succeeded;
         stepProgress(*progressStep);
     });
@@ -109,9 +109,7 @@ void ArchiveDownloadTask::extractJava(QString input)
 
 bool ArchiveDownloadTask::abort()
 {
-    auto aborted = canAbort();
-    if (m_task)
-        aborted = m_task->abort();
-    return aborted;
-};
+    const auto task = m_task;
+    return isRunning() && task && task->abort();
+}
 }  // namespace Java
