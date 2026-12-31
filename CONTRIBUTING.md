@@ -1,3 +1,9 @@
+## Aero Launcher: mandatory regression gate
+
+Before every review, [read the regression policy](AGENTS.md). Two independent reviewers must check the final changes **for new regressions first**, document their evidence and repeat the check after changes. Do not approve, merge or release a failed or unreviewed candidate.
+
+The following inherited notes refer to upstream Prism development; the Aero review policy above applies to this fork.
+
 # Contributions Guidelines
 
 ## Foreword on low-effort/AI Contributions

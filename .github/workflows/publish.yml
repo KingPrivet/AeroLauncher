@@ -8,6 +8,8 @@ permissions: {}
 
 jobs:
   winget:
+    # This upstream registration must never receive Aero Launcher releases.
+    if: github.repository == 'PrismLauncher/PrismLauncher'
     name: Winget
 
     permissions:
