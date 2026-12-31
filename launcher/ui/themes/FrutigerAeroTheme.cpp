@@ -267,7 +267,8 @@ void FrutigerAeroTheme::apply(bool)
 
 QString FrutigerAeroTheme::appStyleSheet()
 {
-    return QStringLiteral(R"QSS(
+    // Append separately to stay below MSVC's individual string literal limit.
+    QString styleSheet = QStringLiteral(R"QSS(
 /* ==========================================================================
    Aero Launcher - Frutiger Aero Glossy Glass Theme
    ========================================================================== */
@@ -474,7 +475,8 @@ QToolButton:pressed, QToolButton:checked {
     border: 1px solid #0F7AC0;
     color: #FFFFFF;
 }
-
+)QSS");
+    styleSheet.append(QStringLiteral(R"QSS(
 /* --- Signature Frutiger Aero Glossy Gel Buttons --- */
 QPushButton {
     background: qlineargradient(
@@ -641,7 +643,8 @@ QComboBox QAbstractItemView {
     selection-background-color: #24A0ED;
     selection-color: #FFFFFF;
 }
-
+)QSS"));
+    styleSheet.append(QStringLiteral(R"QSS(
 /* --- Frosty Glass Instance Views, Lists, Trees & Tables --- */
 QListView, QTreeView, QTableView {
     background: qlineargradient(
@@ -801,7 +804,8 @@ QProgressBar::chunk {
     );
     border-radius: 7px;
 }
-
+)QSS"));
+    styleSheet.append(QStringLiteral(R"QSS(
 /* --- Glossy Aero Pill ScrollBars --- */
 QScrollBar:vertical {
     background: rgba(210, 238, 252, 130);
@@ -977,5 +981,6 @@ QSplitter::handle {
 QSplitter::handle:hover {
     background: #2AA9EB;
 }
-)QSS");
+)QSS"));
+    return styleSheet;
 }

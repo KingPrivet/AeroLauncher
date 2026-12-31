@@ -458,7 +458,7 @@ class FileSystemTest : public QObject {
     {
         const QString fixture = QFINDTESTDATA("testdata/FileSystem/test_folder");
         QVERIFY(!fixture.isEmpty());
-        auto f = [&fixture](bool trailingSlash) {
+        auto f = [&fixture](bool withTrailingSlash) {
             // CTest can run in a build directory on a different filesystem from
             // QFINDTESTDATA (e.g. a container with a bind-mounted checkout).
             // Stage a real copy of the fixture and link to a sibling directory,
@@ -472,9 +472,9 @@ class FileSystemTest : public QObject {
             QVERIFY2(!copyError, copyError.message().c_str());
             QVERIFY(fs::is_regular_file(source / "pack.mcmeta"));
 
-            if (trailingSlash)
+            if (withTrailingSlash)
                 folder.append('/');
-            QCOMPARE(folder.endsWith('/'), trailingSlash);
+            QCOMPARE(folder.endsWith('/'), withTrailingSlash);
             qDebug() << "From:" << folder << "To:" << tempDir.path();
 
             QDir target_dir(FS::PathCombine(tempDir.path(), "test_folder"));

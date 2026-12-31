@@ -44,7 +44,7 @@ jobs:
         run: |
           cmake --preset ci -D VCPKG_HOST_TRIPLET=x64-windows -D VCPKG_TARGET_TRIPLET=x64-windows -D BUILD_TESTING=ON -D Launcher_ALLOW_BUILTIN_UPDATER=OFF
       - name: Compile
-        run: cmake --build --preset ci --config Release
+        run: cmake --build --preset ci --config Release -- -k 0
       - name: Tests
         run: ctest --preset ci --build-config Release --output-on-failure --no-tests=error
       - uses: $/.github/actions/package/windows
