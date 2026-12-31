@@ -13,7 +13,7 @@
 
 Aero Launcher — это свободный лаунчер для Minecraft (Java Edition), который позволяет держать несколько установок (инстансов) Minecraft рядом, управлять версиями, модами, ресурспаками, мирами и аккаунтами. Основа — Prism Launcher 12 (GPL-3.0), плюс собственное оформление и доработки.
 
-**Версия:** 12.0.0 · **Платформа:** Windows (пока что) · **Лицензия:** GPL-3.0
+**Релиз Aero Launcher:** [v1.0.0](https://github.com/KingPrivet/AeroLauncher/releases/tag/v1.0.0) · **Основа:** Prism Launcher 12 · **Платформа:** Windows (пока что) · **Лицензия:** GPL-3.0
 
 ## Чем отличается от Prism Launcher
 
