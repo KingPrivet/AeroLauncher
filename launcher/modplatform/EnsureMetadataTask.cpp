@@ -167,7 +167,7 @@ void EnsureMetadataTask::runStage(Task::Ptr stage, std::function<void()> onSucce
         return;
     }
     auto weak = stage.toWeakRef();
-    connect(stage.get(), &Task::finished, this, [this, weak, onSuccess = std::move(onSuccess), policy] {
+    connect(stage.get(), &Task::finished, this, [this, weak, successCallback = std::move(onSuccess), policy] {
         const auto completed = weak.lock();
         if (!isRunning() || !completed || completed.get() != m_currentTask.get())
             return;
@@ -179,7 +179,7 @@ void EnsureMetadataTask::runStage(Task::Ptr stage, std::function<void()> onSucce
         } else if (!m_stageError.isEmpty()) {
             stageFailed(m_stageError, policy);
         } else {
-            onSuccess();
+            successCallback();
         }
     });
     m_currentTask = stage;

@@ -301,12 +301,12 @@ void AutoInstallJava::downloadJava(Meta::Version::Ptr version, QString javaName)
                     emitAborted();
                     return;
                 }
-                const auto stagedPath = FS::PathCombine(staging->path(), name);
-                if (!QFileInfo(FS::PathCombine(stagedPath, "bin", JavaUtils::javaExecutable)).isFile()) {
+                const auto completedPath = FS::PathCombine(staging->path(), name);
+                if (!QFileInfo(FS::PathCombine(completedPath, "bin", JavaUtils::javaExecutable)).isFile()) {
                     failed(tr("The downloaded Java executable is missing."));
                     return;
                 }
-                if (auto result = FS::replacePreparedDirectory(stagedPath, finalPath); !result) {
+                if (auto result = FS::replacePreparedDirectory(completedPath, finalPath); !result) {
                     failed(result.error());
                     return;
                 }

@@ -378,8 +378,8 @@ void InstallDialog::done(int result)
                                                  QMessageBox::Warning)->exec();
                     return;
                 }
-                if (auto result = FS::replacePreparedDirectory(stagedPath, finalPath); !result) {
-                    CustomMessageBox::selectable(this, tr("Could not install Java"), result.error(), QMessageBox::Warning)->exec();
+                if (auto installResult = FS::replacePreparedDirectory(stagedPath, finalPath); !installResult) {
+                    CustomMessageBox::selectable(this, tr("Could not install Java"), installResult.error(), QMessageBox::Warning)->exec();
                     return;
                 }
             } else {
