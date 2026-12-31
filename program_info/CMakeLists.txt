@@ -72,6 +72,14 @@ configure_file(aero_arrow_right.svg aero_arrow_right.svg COPYONLY)
 configure_file(${Launcher_AppID}.mime.xml ${Launcher_AppID}.xml COPYONLY)
 
 
+# makensis File (used by MUI for the bitmaps) splits paths on the host's
+# native directory separator, unlike Windows file APIs that also accept '/'.
+set(Launcher_NSIS_IconPath "${CMAKE_CURRENT_SOURCE_DIR}/${Launcher_APP_BINARY_NAME}.ico")
+set(Launcher_NSIS_WelcomeBitmapPath "${CMAKE_CURRENT_SOURCE_DIR}/aero_nsis_welcome.bmp")
+set(Launcher_NSIS_HeaderBitmapPath "${CMAKE_CURRENT_SOURCE_DIR}/aero_nsis_header.bmp")
+cmake_path(NATIVE_PATH Launcher_NSIS_IconPath NORMALIZE Launcher_NSIS_IconNative)
+cmake_path(NATIVE_PATH Launcher_NSIS_WelcomeBitmapPath NORMALIZE Launcher_NSIS_WelcomeBitmapNative)
+cmake_path(NATIVE_PATH Launcher_NSIS_HeaderBitmapPath NORMALIZE Launcher_NSIS_HeaderBitmapNative)
 configure_file(win_install.nsi.in win_install.nsi @ONLY)
 
 if(SCDOC_FOUND)

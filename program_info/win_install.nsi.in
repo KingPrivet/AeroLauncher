@@ -13,14 +13,14 @@ InstallDirRegKey HKCU "Software\@Launcher_CommonName@" "InstallDir"
 RequestExecutionLevel user
 OutFile "../@Launcher_CommonName@-Setup.exe"
 
-!define MUI_ICON "@CMAKE_CURRENT_SOURCE_DIR@/@Launcher_APP_BINARY_NAME@.ico"
-!define MUI_UNICON "@CMAKE_CURRENT_SOURCE_DIR@/@Launcher_APP_BINARY_NAME@.ico"
-!define MUI_WELCOMEFINISHPAGE_BITMAP "@CMAKE_CURRENT_SOURCE_DIR@/aero_nsis_welcome.bmp"
-!define MUI_UNWELCOMEFINISHPAGE_BITMAP "@CMAKE_CURRENT_SOURCE_DIR@/aero_nsis_welcome.bmp"
+!define MUI_ICON "@Launcher_NSIS_IconNative@"
+!define MUI_UNICON "@Launcher_NSIS_IconNative@"
+!define MUI_WELCOMEFINISHPAGE_BITMAP "@Launcher_NSIS_WelcomeBitmapNative@"
+!define MUI_UNWELCOMEFINISHPAGE_BITMAP "@Launcher_NSIS_WelcomeBitmapNative@"
 !define MUI_HEADERIMAGE
 !define MUI_HEADERIMAGE_RIGHT
-!define MUI_HEADERIMAGE_BITMAP "@CMAKE_CURRENT_SOURCE_DIR@/aero_nsis_header.bmp"
-!define MUI_HEADERIMAGE_UNBITMAP "@CMAKE_CURRENT_SOURCE_DIR@/aero_nsis_header.bmp"
+!define MUI_HEADERIMAGE_BITMAP "@Launcher_NSIS_HeaderBitmapNative@"
+!define MUI_HEADERIMAGE_UNBITMAP "@Launcher_NSIS_HeaderBitmapNative@"
 
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\@Launcher_CommonName@"
 
