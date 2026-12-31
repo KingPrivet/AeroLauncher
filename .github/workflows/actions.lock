@@ -41,6 +41,7 @@ workflows:
         - 'redhat-actions/podman-install@main'
         - 'redhat-actions/podman-login@v2'
         - 'redhat-actions/push-to-registry@v3.0.0'
+    '.github/workflows/finish-aero-1.0.1.yml': []
     '.github/workflows/labels-automation.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/create-github-app-token@v3.4.0'

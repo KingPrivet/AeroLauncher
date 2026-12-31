@@ -1,0 +1,324 @@
+name: Finish verified Aero Launcher 1.0.1 draft
+
+on:
+  push:
+    branches: [release/finish-aero-1.0.1]
+
+permissions: {}
+
+# Serialize with the original 1.0.1 publication workflow.
+concurrency:
+  group: publish-aero-1.0.1
+  cancel-in-progress: false
+
+jobs:
+  finish:
+    if: github.repository == 'KingPrivet/AeroLauncher' && github.event_name == 'push' && github.ref == 'refs/heads/release/finish-aero-1.0.1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Verify the existing draft, replace only its checksum and publish it
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_PROMPT_DISABLED: '1'
+          GH_NO_UPDATE_NOTIFIER: '1'
+          GH_PAGER: cat
+        run: |
+          set -Eeuo pipefail
+          shopt -s inherit_errexit
+          umask 077
+          die() { printf 'Publication stopped: %s\n' "$1" >&2; exit 1; }
+          repo=KingPrivet/AeroLauncher
+          target=7a3c85329d01ce51336c0b1c266e26afe61c728c
+          build_id=53028453365
+          previous_run=53031213899
+          release_id=505794054
+          old_id=980009200
+          old_digest=sha256:6b7aa237715218914db0e5bf940446552f9b118a95dcdb9a87150dde276ff6b3
+          canonical=SHA256SUMS.txt
+          pending=SHA256SUMS.txt.verified-7a3c853
+          backup=SHA256SUMS.txt.original-7a3c853
+          release_api="repos/$repo/releases/$release_id"
+          asset_api="repos/$repo/releases/assets"
+          upload_url="https://uploads.github.com/repos/$repo/releases/$release_id/assets"
+          tmp=$(mktemp -d "$RUNNER_TEMP/aero-finish.XXXXXXXX")
+          trap 'rm -rf -- "$tmp"' EXIT
+
+          # Only the single reviewed branch commit may run this one-off job;
+          # the sole other change permitted is its empty action-lock entry.
+          test "$GITHUB_REPOSITORY" = "$repo" && test "$GITHUB_EVENT_NAME" = push &&
+            test "$GITHUB_REF" = refs/heads/release/finish-aero-1.0.1 ||
+            die "unexpected repository, event or ref"
+          gh api "repos/$repo/commits/$GITHUB_SHA" > "$tmp/finish-commit.json"
+          jq -e --arg sha "$GITHUB_SHA" --arg target "$target" \
+            --arg lockline "+    '.github/workflows/finish-aero-1.0.1.yml': []" '
+            .sha == $sha and (.parents | length == 1 and .[0].sha == $target)
+            and (.files | length == 2)
+            and any(.files[]; .filename == ".github/workflows/finish-aero-1.0.1.yml" and .status == "added")
+            and any(.files[]; .filename == ".github/workflows/actions.lock" and .status == "modified"
+                and .additions == 1 and .deletions == 0
+                and ((.patch // "") | split("\n") | map(select(startswith("+") and (startswith("+++") | not)))) == [$lockline])
+          ' "$tmp/finish-commit.json" >/dev/null || die "finish commit is not the new workflow plus its empty lock entry on verified main"
+
+          expected_jobs='[
+            {"id":164198786185,"name":"Windows x64 (MSVC)"},
+            {"id":164198786455,"name":"NixOS x86_64 / nix"},
+            {"id":164198786456,"name":"Native DEB (ubuntu26.04)"},
+            {"id":164198786492,"name":"Native DEB (debian13)"},
+            {"id":164198786735,"name":"Native DEB (ubuntu26.10)"},
+            {"id":164198786795,"name":"Native Arch Linux x86_64"},
+            {"id":164203938765,"name":"Windows real v1.0.0 upgrade"}
+          ]'
+          verify_gate() {
+            gh api "repos/$repo/git/ref/heads/main" > "$tmp/main.json"
+            jq -e --arg target "$target" '.ref == "refs/heads/main" and .object.type == "commit" and .object.sha == $target' \
+              "$tmp/main.json" >/dev/null || die "main moved"
+            gh api "repos/$repo/git/matching-refs/tags/v1.0.1" > "$tmp/tags.json"
+            jq -e 'type == "array" and all(.[]; .ref != "refs/tags/v1.0.1")' "$tmp/tags.json" >/dev/null ||
+              die "v1.0.1 tag already exists"
+            gh api "repos/$repo/actions/runs/$build_id" > "$tmp/build.json"
+            jq -e --arg target "$target" --arg repo "$repo" --argjson id "$build_id" '
+              .id == $id and .name == "Build" and .path == ".github/workflows/build.yml"
+              and .head_branch == "release/aero-1.0.1" and .event == "push"
+              and .head_sha == $target and .repository.full_name == $repo and .head_repository.full_name == $repo
+              and .run_attempt == 1 and .status == "completed" and .conclusion == "success"
+            ' "$tmp/build.json" >/dev/null || die "original Build run does not match the reviewed successful revision"
+            gh api "repos/$repo/actions/runs/$build_id/jobs?filter=latest&per_page=100" > "$tmp/jobs.json"
+            jq -e --arg target "$target" --argjson id "$build_id" --argjson jobs "$expected_jobs" '
+              .total_count == 7 and (.jobs | length == 7)
+              and ([.jobs[] | {id,name}] | sort_by(.id)) == ($jobs | sort_by(.id))
+              and all(.jobs[]; .head_sha == $target and .run_id == $id and .run_attempt == 1
+                      and .status == "completed" and .conclusion == "success")
+            ' "$tmp/jobs.json" >/dev/null || die "one or more exact required jobs were not successful"
+            gh api "repos/$repo/actions/runs/$previous_run" > "$tmp/previous-run.json"
+            jq -e --arg target "$target" --arg repo "$repo" --argjson id "$previous_run" '
+              .id == $id and .path == ".github/workflows/release.yml" and .head_branch == "publish/aero-1.0.1"
+              and .event == "create" and .head_sha == $target and .repository.full_name == $repo
+              and .status == "completed" and .conclusion == "failure"
+            ' "$tmp/previous-run.json" >/dev/null || die "unexpected original draft publication run"
+          }
+
+          # Do not resolve the draft by its not-yet-created tag.
+          read_release() {
+            local expected_draft=$1 output=$2
+            gh api "$release_api" > "$output"
+            jq -e --argjson id "$release_id" --arg target "$target" --argjson draft "$expected_draft" \
+              --arg url "https://api.github.com/$release_api" --arg upload "$upload_url{?name,label}" '
+                .id == $id and .url == $url and .upload_url == $upload
+                and .name == "Aero Launcher 1.0.1" and .tag_name == "v1.0.1"
+                and .target_commitish == $target and .draft == $draft and .prerelease == false
+                and (.assets | type == "array")
+                and all(.assets[]; (.id | type == "number") and .id > 0 and (.name | type == "string")
+                  and (.size | type == "number") and .size > 0 and .state == "uploaded"
+                  and (.digest | type == "string" and test("^sha256:[0-9a-f]{64}$")))
+                and ([.assets[].id] | length == (unique | length))
+                and ([.assets[].name] | length == (unique | length))
+              ' "$output" >/dev/null || die "release identity or asset metadata changed"
+          }
+          inventory() {
+            jq -c '[.assets[] | {id,name,size,digest,state,label,content_type}] | sort_by(.id)' "$1"
+          }
+          assert_inventory() {
+            read_release true "$tmp/current-release.json"
+            inventory "$tmp/current-release.json" > "$tmp/current-inventory.json"
+            cmp -s "$tmp/expected.json" "$tmp/current-inventory.json" || die "draft asset inventory changed"
+          }
+          download_asset() {
+            local id=$1 size=$2 digest=$3 destination=$4
+            [[ "$id" =~ ^[0-9]+$ && "$size" =~ ^[1-9][0-9]*$ && "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] ||
+              die "invalid asset metadata"
+            gh api -H 'Accept: application/octet-stream' "$asset_api/$id" > "$destination"
+            test -f "$destination" && test -s "$destination" &&
+              test "$(stat -c %s -- "$destination")" = "$size" &&
+              test "$(sha256sum -- "$destination" | cut -d ' ' -f1)" = "${digest#sha256:}" ||
+              die "downloaded asset $id does not match its published byte count and hash"
+          }
+          download_all() {
+            local directory=$1
+            mkdir "$directory"
+            jq -r '.[] | [.id,.name,.size,.digest] | @tsv' "$tmp/expected.json" > "$tmp/assets.tsv"
+            while IFS=$'\t' read -r id name size digest; do
+              [[ "$name" =~ ^[A-Za-z0-9._-]+$ && "$name" != . && "$name" != .. ]] || die "unexpected asset name"
+              download_asset "$id" "$size" "$digest" "$directory/$name"
+            done < "$tmp/assets.tsv"
+          }
+          change_expected_name() {
+            jq -c --argjson id "$1" --arg name "$2" 'map(if .id == $id then .name = $name else . end)' \
+              "$tmp/expected.json" > "$tmp/next.json"
+            mv "$tmp/next.json" "$tmp/expected.json"
+          }
+
+          verify_gate
+          read_release true "$tmp/original-release.json"
+          expected_names='[
+            "AeroLauncher-1.0.1-source.tar.gz",
+            "AeroLauncher-Setup.exe",
+            "AeroLauncher-Windows-x64-Portable-1.0.1.zip",
+            "aerolauncher-1.0.1-1-x86_64.pkg.tar.zst",
+            "aerolauncher_1.0.1-1.debian13_amd64.deb",
+            "aerolauncher_1.0.1-1.ubuntu26.04_amd64.deb",
+            "aerolauncher_1.0.1-1.ubuntu26.10_amd64.deb",
+            "SHA256SUMS.txt"
+          ]'
+          expected_ids='[980009209,980009202,980009203,980009208,980009240,980009304,980009325,980009200]'
+          jq -e --argjson names "$expected_names" --argjson ids "$expected_ids" --argjson old "$old_id" --arg digest "$old_digest" '
+            (.assets | length == 8) and ([.assets[].name] | sort) == ($names | sort)
+            and ([.assets[].id] | sort) == ($ids | sort)
+            and any(.assets[]; .id == $old and .name == "SHA256SUMS.txt" and .digest == $digest)
+          ' "$tmp/original-release.json" >/dev/null || die "not the exact known eight-asset draft"
+          inventory "$tmp/original-release.json" > "$tmp/expected.json"
+          cp "$tmp/expected.json" "$tmp/original-inventory.json"
+          old_size=$(jq -er --argjson id "$old_id" '.[] | select(.id == $id) | .size' "$tmp/expected.json")
+          download_all "$tmp/initial"
+          cp "$tmp/initial/$canonical" "$tmp/original-manifest.txt"
+          test "$(sha256sum "$tmp/original-manifest.txt" | cut -d ' ' -f1)" = "${old_digest#sha256:}" ||
+            die "original checksum proof changed"
+
+          # Bind the original metadata and all seven downloaded files to the
+          # verified manifest. Replace only the exact three GitHub-normalized
+          # filename suffixes, retaining every hash and line in original order.
+          python3 - "$tmp/original-manifest.txt" "$tmp/corrected.txt" "$tmp/initial" "$tmp/original-inventory.json" <<'PY'
+          import hashlib
+          import json
+          import pathlib
+          import re
+          import sys
+
+          original, corrected, directory, inventory_path = map(pathlib.Path, sys.argv[1:])
+          renames = {
+              "aerolauncher_1.0.1-1~debian13_amd64.deb": "aerolauncher_1.0.1-1.debian13_amd64.deb",
+              "aerolauncher_1.0.1-1~ubuntu26.04_amd64.deb": "aerolauncher_1.0.1-1.ubuntu26.04_amd64.deb",
+              "aerolauncher_1.0.1-1~ubuntu26.10_amd64.deb": "aerolauncher_1.0.1-1.ubuntu26.10_amd64.deb",
+          }
+          unchanged = {
+              "AeroLauncher-1.0.1-source.tar.gz",
+              "AeroLauncher-Setup.exe",
+              "AeroLauncher-Windows-x64-Portable-1.0.1.zip",
+              "aerolauncher-1.0.1-1-x86_64.pkg.tar.zst",
+          }
+          inventory = {asset["name"]: asset for asset in json.loads(inventory_path.read_text())}
+          seen = set()
+          lines = []
+          for line in original.read_bytes().splitlines(keepends=True):
+              match = re.fullmatch(rb"([0-9a-f]{64})  ([A-Za-z0-9._~-]+)\n", line)
+              if not match:
+                  raise SystemExit("Unexpected checksum line format")
+              digest, name = (part.decode("ascii") for part in match.groups())
+              if name in seen or name not in unchanged | renames.keys():
+                  raise SystemExit("Unexpected or duplicate original checksum filename")
+              seen.add(name)
+              final_name = renames.get(name, name)
+              if inventory[final_name]["digest"] != f"sha256:{digest}":
+                  raise SystemExit("Original checksum and GitHub asset digest disagree")
+              with (directory / final_name).open("rb") as stream:
+                  if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+                      raise SystemExit("Downloaded file differs from the original checksum")
+              lines.append(f"{digest}  {final_name}\n")
+          if seen != unchanged | renames.keys() or len(lines) != 7:
+              raise SystemExit("Incorrect original checksum coverage")
+          corrected.write_bytes("".join(lines).encode("ascii"))
+          PY
+          (cd "$tmp/initial" && sha256sum --strict -c "$tmp/corrected.txt")
+          # The original contains only these seven intended public asset
+          # names/hashes. Preserve a recoverable verified copy in this run's
+          # summary as well as the local file and its draft backup, including
+          # if a later step fails after the original asset has been replaced.
+          {
+            printf '\n### Original checksum backup (verified)\n\nSHA256: %s\n\n' "$old_digest"
+            sed 's/^/    /' "$tmp/original-manifest.txt"
+            printf '\n'
+          } >> "$GITHUB_STEP_SUMMARY"
+          new_size=$(stat -c %s "$tmp/corrected.txt")
+          new_digest=sha256:$(sha256sum "$tmp/corrected.txt" | cut -d ' ' -f1)
+          test "$new_digest" != "$old_digest" || die "checksum normalization changed nothing"
+
+          # Stage and download-verify a new copy BEFORE renaming the original.
+          # The old bytes remain saved locally and on the draft until the new
+          # canonical asset has been checked; a failed step leaves a draft.
+          verify_gate
+          assert_inventory
+          gh api --method POST -H 'Content-Type: text/plain' --input "$tmp/corrected.txt" \
+            "$upload_url?name=$pending" > "$tmp/uploaded.json"
+          jq -e --arg name "$pending" --arg digest "$new_digest" --argjson size "$new_size" '
+            (.id | type == "number") and .id > 0 and .name == $name
+            and .state == "uploaded" and .size == $size and .digest == $digest
+          ' "$tmp/uploaded.json" >/dev/null || die "staged checksum upload metadata does not match"
+          new_id=$(jq -er '.id' "$tmp/uploaded.json")
+          jq -e --argjson id "$new_id" 'all(.[]; .id != $id)' "$tmp/expected.json" >/dev/null ||
+            die "staged checksum is not a new asset"
+          jq -c --slurpfile new "$tmp/uploaded.json" '
+            . + [$new[0] | {id,name,size,digest,state,label,content_type}] | sort_by(.id)
+          ' "$tmp/expected.json" > "$tmp/next.json"
+          mv "$tmp/next.json" "$tmp/expected.json"
+          assert_inventory
+          download_asset "$new_id" "$new_size" "$new_digest" "$tmp/staged-verified.txt"
+          cmp -s "$tmp/corrected.txt" "$tmp/staged-verified.txt" || die "staged checksum bytes differ"
+
+          # Only IDs of the two checksum copies may be mutated. No clobber,
+          # release deletion, tag creation or binary/source asset writes.
+          assert_inventory
+          gh api --method PATCH "$asset_api/$old_id" -f "name=$backup" > "$tmp/renamed-original.json"
+          change_expected_name "$old_id" "$backup"
+          assert_inventory
+          download_asset "$old_id" "$old_size" "$old_digest" "$tmp/backup-verified.txt"
+          cmp -s "$tmp/original-manifest.txt" "$tmp/backup-verified.txt" || die "original backup bytes differ"
+
+          gh api --method PATCH "$asset_api/$new_id" -f "name=$canonical" > "$tmp/renamed-new.json"
+          change_expected_name "$new_id" "$canonical"
+          assert_inventory
+          download_asset "$new_id" "$new_size" "$new_digest" "$tmp/canonical-verified.txt"
+          cmp -s "$tmp/corrected.txt" "$tmp/canonical-verified.txt" || die "canonical checksum bytes differ"
+
+          # Both copies are byte-verified and the seven payload records still
+          # equal the original snapshot. Remove ONLY our original checksum ID.
+          assert_inventory
+          jq -e --argjson old "$old_id" --argjson new "$new_id" --arg backup "$backup" --arg digest "$old_digest" '
+            length == 9
+            and any(.[]; .id == $old and .name == $backup and .digest == $digest)
+            and any(.[]; .id == $new and .name == "SHA256SUMS.txt")
+          ' "$tmp/expected.json" >/dev/null || die "checksum swap inventory does not match"
+          jq -c --argjson old "$old_id" --argjson new "$new_id" 'map(select(.id != $old and .id != $new))' \
+            "$tmp/expected.json" > "$tmp/payload-after.json"
+          jq -c --argjson old "$old_id" 'map(select(.id != $old))' "$tmp/original-inventory.json" > "$tmp/payload-before.json"
+          cmp -s "$tmp/payload-before.json" "$tmp/payload-after.json" || die "payload metadata changed during checksum swap"
+          gh api --method DELETE "$asset_api/$old_id" --silent
+          jq -c --argjson old "$old_id" 'map(select(.id != $old))' "$tmp/expected.json" > "$tmp/next.json"
+          mv "$tmp/next.json" "$tmp/expected.json"
+          assert_inventory
+
+          # Full second byte validation of all eight final assets, not merely
+          # a name comparison or the upload response.
+          jq -e --argjson names "$expected_names" --argjson new "$new_id" --arg digest "$new_digest" '
+            length == 8 and ([.[].name] | sort) == ($names | sort)
+            and any(.[]; .id == $new and .name == "SHA256SUMS.txt" and .digest == $digest)
+          ' "$tmp/expected.json" >/dev/null || die "final asset names or checksum do not match"
+          download_all "$tmp/final"
+          cmp -s "$tmp/corrected.txt" "$tmp/final/$canonical" || die "final manifest bytes changed"
+          (cd "$tmp/final" && sha256sum --strict -c "$canonical")
+          verify_gate
+          assert_inventory
+
+          # Update draft status only, using the fixed existing release ID.
+          gh api --method PATCH "$release_api" -F draft=false > "$tmp/published.json"
+          read_release false "$tmp/public-release.json"
+          inventory "$tmp/public-release.json" > "$tmp/public-inventory.json"
+          cmp -s "$tmp/expected.json" "$tmp/public-inventory.json" ||
+            die "published asset inventory differs from the verified draft"
+          gh api "repos/$repo/git/ref/tags/v1.0.1" > "$tmp/public-tag.json"
+          jq -e '.ref == "refs/tags/v1.0.1"' "$tmp/public-tag.json" >/dev/null || die "unexpected public tag ref"
+          type=$(jq -er '.object.type' "$tmp/public-tag.json")
+          sha=$(jq -er '.object.sha' "$tmp/public-tag.json")
+          # Also accept an annotated tag, but only if it resolves to target.
+          for _ in 1 2 3 4; do
+            if [[ "$type" != tag ]]; then break; fi
+            [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || die "invalid annotated tag SHA"
+            gh api "repos/$repo/git/tags/$sha" > "$tmp/tag-object.json"
+            type=$(jq -er '.object.type' "$tmp/tag-object.json")
+            sha=$(jq -er '.object.sha' "$tmp/tag-object.json")
+          done
+          test "$type" = commit && test "$sha" = "$target" || die "public tag does not resolve to the verified commit"
+          printf 'Verified existing release published: https://github.com/%s/releases/tag/v1.0.1\n' "$repo"
